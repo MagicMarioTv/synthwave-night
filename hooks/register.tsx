@@ -1,4 +1,7 @@
+import { atom, read, update } from 'claude-code'
 import type { Register, ThemeSetArgs } from 'claude-code'
+
+import type { Tag } from '../types'
 
 import { makeColors } from './make-colors.js'
 
@@ -123,6 +126,62 @@ ${stripes.join('')}
 
 const SCENE = buildScene()
 
+// While Claude works, the sun's glow burns brighter and pulses faster.
+const SCENE_BUSY = SCENE
+  .replace('.sunglow { animation: breathe 10s', '.sunglow { animation: breathe 3s')
+  .replace('stop-color="#ff3ea5" stop-opacity="0.55"', 'stop-color="#ff5ab4" stop-opacity="0.85"')
+
+// Session state, kept across reloads of the mod.
+const startedAt = atom({ plugin: 'synthwave-night', key: 'startedAt' } as const, null)
+const now = atom({ plugin: 'synthwave-night', key: 'now' } as const, 0)
+const tools = atom({ plugin: 'synthwave-night', key: 'tools' } as const, 0)
+const isWorking = atom({ plugin: 'synthwave-night', key: 'isWorking' } as const, false)
+
+// A five-bar equalizer for the band: bouncing while Claude works, resting when idle.
+function equalizer(isMoving: boolean): string {
+  const heights = [6, 11, 15, 9, 13]
+  const bars = heights
+    .map((h, i) => `<rect class="b" style="animation-delay:-${(i * 0.17).toFixed(2)}s" x="${i * 8}" y="${16 - h}" width="5" height="${h}" rx="1"/>`)
+    .join('')
+  const motion = isMoving
+    ? '.b { transform-box: fill-box; transform-origin: 50% 100%; animation: eq 0.9s ease-in-out infinite alternate; } @keyframes eq { from { transform: scaleY(0.3); } to { transform: scaleY(1); } }'
+    : '.b { opacity: 0.55; }'
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 37 16"><defs><linearGradient id="eqg" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#ff3ea5"/><stop offset="1" stop-color="#2de2e6"/></linearGradient></defs><style>.b { fill: url(#eqg); } ${motion}</style>${bars}</svg>`
+}
+const EQ_ON = equalizer(true)
+const EQ_OFF = equalizer(false)
+
+function formatElapsed(ms: number): string {
+  const minutes = Math.max(0, Math.floor(ms / 60000))
+  if (minutes < 60) {
+    return `${minutes}m`
+  }
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`
+}
+
+// Neon tags for tool rows, by what the tool does.
+function tagFor(tool: string): Tag | undefined {
+  if (['Edit', 'MultiEdit', 'Write', 'NotebookEdit'].includes(tool)) {
+    return { label: 'EDIT', color: '#ff3ea5' }
+  }
+  if (['Bash', 'PowerShell'].includes(tool)) {
+    return { label: 'SHELL', color: '#2de2e6' }
+  }
+  if (['Read', 'Glob', 'Grep'].includes(tool)) {
+    return { label: 'READ', color: '#b967ff' }
+  }
+  if (['WebFetch', 'WebSearch'].includes(tool)) {
+    return { label: 'WEB', color: '#ffb347' }
+  }
+  if (['Agent', 'Task'].includes(tool)) {
+    return { label: 'AGENT', color: '#3cf2a0' }
+  }
+  if (tool.startsWith('mcp__')) {
+    return { label: 'MCP', color: '#7aa2ff' }
+  }
+  return undefined
+}
+
 
 const LOOK: ThemeSetArgs = {
   colors: theme,
@@ -187,14 +246,107 @@ export const register: Register = on => {
       $.ui.status(set.reason)
     }
 
+    // The session timer: start it once, and tick every 30 seconds so the band redraws.
+    const time = await $.clock.now()
+    await update($, startedAt, value => value ?? time)
+    await update($, now, () => time)
+    $.clock.every(30000, async () => {
+      const t = await $.clock.now()
+      await update($, now, () => t)
+    })
+
     return next(e)
   })
 
-  on('ui.render', { component: 'Backdrop' }, ($, e, next) => {
+  on('turn.start', async ($, e, next) => {
+    if (e.agentId === undefined) {
+      await update($, isWorking, () => true)
+    }
+    return next(e)
+  })
+
+  on('turn.complete', async ($, e, next) => {
+    if (e.agentId === undefined) {
+      await update($, isWorking, () => false)
+      const t = await $.clock.now()
+      await update($, now, () => t)
+    }
+    return next(e)
+  })
+
+  on('tool.call', ($, e, next) => {
+    // Count without holding up the call; a failed write is ignored.
+    update($, tools, n => n + 1).catch(() => undefined)
+    return next(e)
+  })
+
+  on('ui.render', { component: 'Backdrop' }, async ($, e, next) => {
     if (e.surface !== 'desktop' && e.surface !== 'mobile') {
       return next(e)
     }
     const { Svg } = $.ui.resolve(e)
-    return <Svg source={SCENE} alt="A synthwave sunset: a striped sun over neon mountains and a rolling pink grid" isInteractive />
+    const busy = await read($, isWorking)
+    return (
+      <Svg
+        source={busy ? SCENE_BUSY : SCENE}
+        alt="A synthwave sunset: a striped sun over neon mountains and a rolling pink grid"
+        isInteractive
+      />
+    )
+  })
+
+  // The neon status band above the prompt.
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    if (e.props.hasSurvey) {
+      return next(e)
+    }
+    const { Box, Text } = $.ui.resolve(e)
+    const start = await read($, startedAt)
+    const tick = await read($, now)
+    const count = await read($, tools)
+    const working = e.props.isWorking
+    const elapsed = start === null ? '0m' : formatElapsed(tick - start)
+    let eq
+    if (e.surface === 'desktop' || e.surface === 'mobile') {
+      const { Svg } = $.ui.resolve(e)
+      eq = <Svg source={working ? EQ_ON : EQ_OFF} alt={working ? 'Equalizer, bouncing' : 'Equalizer, resting'} width={37} height={16} />
+    } else {
+      eq = <Text color="#ff3ea5">{working ? '▃▆█▅▇' : '▁▂▃▂▁'}</Text>
+    }
+
+    return (
+      <Box flexDirection="row" alignItems="center" gap={2}>
+        {eq}
+        <Text color="#ff3ea5" bold>
+          SYNTHWAVE
+        </Text>
+        <Text color="#2de2e6">⏱ {elapsed}</Text>
+        <Text color="#b967ff">
+          ⚡ {count} {count === 1 ? 'tool' : 'tools'}
+        </Text>
+        {working ? <Text color="#ffb347">● working</Text> : <Text dimColor>○ idle</Text>}
+      </Box>
+    )
+  })
+
+  // A neon tag under each tool row, colored by what the tool does.
+  on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
+    const tag = tagFor(e.props.tool)
+    if (tag === undefined) {
+      return next(e)
+    }
+    const row = await next(e)
+    const { Box, Text } = $.ui.resolve(e)
+    const color = e.props.isErrored ? '#ff4d6d' : tag.color
+    const state = e.props.isRunning ? ' ···' : e.props.isErrored ? ' ✕' : e.props.isInterrupted ? ' ⏸' : ''
+    return (
+      <Box flexDirection="column">
+        {row}
+        <Text color={color} bold size="caption">
+          ◆ {tag.label}
+          {state}
+        </Text>
+      </Box>
+    )
   })
 }
