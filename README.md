@@ -4,21 +4,22 @@ A Claude Code theme mod with neon pink and cyan on deep purple, set against an a
 
 - **Colors:** a dark palette with purple surfaces, a hot pink accent, and cyan, violet, mint and amber for code and status colors.
 - **Backdrop:** a striped sun that slowly pulses, neon-edged mountains, twinkling stars, and a neon grid floor with a fastback muscle car parked on it, seen from behind with tri-bar taillights. While Claude works, the car cruises: the grid rolls slowly toward you, the car sways and its taillights glow bright. When Claude is idle, the car parks and the grid holds still. With reduced motion turned on, nothing moves.
-- **Palettes:** type `/synthwave-palette` to list them and `/synthwave-palette <name>` to switch: `night` (pink and cyan on purple), `miami` (pink and aqua on navy), `outrun` (red and orange on black) or `cyber` (teal and green on dark blue). A palette changes the app's colors, the message bubbles, the backdrop, the car and the band, and is kept for new sessions.
+- **Palettes:** type `/synthwave-palette` to list them and `/synthwave-palette <name>` to switch: `night` (pink and cyan on purple), `miami` (pink and aqua on navy), `outrun` (red and orange on black) or `cyber` (teal and green on dark blue). A palette changes the app's colors, the message bubbles, the backdrop, the car and the band, and is kept for new sessions. The session pane has a picker too: click a palette's swatch to switch.
 - **Messages:** your messages sit in pink-outlined bubbles and Claude's replies in cyan-outlined bubbles, both with a soft neon glow.
 - **Status band:** a row above the prompt with an equalizer that bounces while Claude works, a session timer, a count of tool calls, a working or idle indicator, and the session's repository with its branch, or its worktree when the session runs in one.
 - **Tool tags:** each tool call gets a neon tag by type: EDIT in pink, SHELL in cyan, READ in violet, WEB in amber, AGENT in mint and MCP in blue. A tag shows `···` while the call runs and turns red with `✕` if it fails.
-- **Session pane:** type `/synthwave-stats` to open a side pane in two parts.
-  - **Session:**
-    - **Background:** the running background shells, subagents, monitors and workflows. Click one to see how long it has run and its whole command.
-    - **Git:** the branch with its upstream and how many commits are ahead and behind, lines added and removed, and the changed files with their status. Click a file to see its diff: the first 8 lines, with a caret to show the rest or show less. The caret on the GIT heading folds the whole section away, and the choice is kept for new sessions.
-    - **Context:** how full the context window is, with a breakdown by category.
-    - **Usage:** cost and rate limits.
-    - **Connectors:** your MCP servers grouped as connected, connecting, to reconnect, failed and disabled. Click a group to open a popup card with each connector's logo, name and status. Plugin servers that duplicate a connector you already have connected get a group of their own, so they don't look broken.
-    - **Memory & tools:** counts of memory files, skills, MCP tools and agents.
-  - **Activity:**
-    - **Timeline:** a neon block for each finished turn, colored by the tool type it used most and wider for longer turns. Click a block to see how long the turn took, its tool calls by type and the files it edited.
-    - Neon charts of tool calls by type, the files Claude edited, and how long each turn took.
+- **Session pane:** type `/synthwave-stats` to open a side pane with these sections:
+  - **Palette:** a swatch for each palette. Click one to switch.
+  - **Background:** the running background shells, subagents, monitors and workflows. Click one to see how long it has run and its whole command.
+  - **Git:** the branch with its upstream and how many commits are ahead and behind, lines added and removed, and the changed files with their status. Click a file to see its diff: the first 8 lines, with a caret to show the rest or show less. The caret on the GIT heading folds the whole section away, and the choice is kept for new sessions.
+  - **Context:** how full the context window is, with a breakdown by category.
+  - **Usage:** cost and rate limits.
+  - **Connectors:** your MCP servers grouped as connected, connecting, to reconnect, failed and disabled. Click a group to open a popup card with each connector's logo, name and status. Plugin servers that duplicate a connector you already have connected get a group of their own, so they don't look broken.
+  - **Memory & tools:** counts of memory files, skills, MCP tools and agents.
+  - **Tool calls:** a neon chart of tool calls by type.
+  - **Files edited:** the files Claude edited, with a caret on the heading that folds the list away.
+  - **Turn times:** how long each turn took.
+- **Arrange the pane:** click **ARRANGE** at the top of the pane, then drag the sections into any order. Or click one and press shift+↑ or shift+↓. Where the drag list can't be drawn (mobile and VS Code), each section gets ↑ and ↓ buttons. **Reset order** puts them back. Your order is kept for new sessions.
 - **Connector logos:** the popup fetches each logo once from that company's own website (Google's from Google's icon server) and keeps it for later sessions. No list of your connectors goes to any third-party service. Connectors it can't match get a neon letter tile.
 - **Reconnect:** in the "to reconnect" popup, claude.ai connectors get a link to claude.ai's Connectors settings. Other servers get a Reconnect button that opens `/mcp` in a terminal session. In the desktop app, which has no `/mcp` sign-in, they say to sign in from a terminal.
 - **Sound (optional):** a low synth hum with an occasional soft bell, plus short cues when you send a message, when a reply finishes, and on errors. Click the speaker in the session's title bar to turn it on.

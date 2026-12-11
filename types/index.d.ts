@@ -14,20 +14,6 @@ export type SessionStats = {
   turns: number[]
 }
 
-/** What one finished main-loop turn did, for the timeline. */
-export type TurnRecord = {
-  /** The turn's number in this session, from 1. */
-  n: number
-  seconds: number
-  /** Tool calls by tag label. */
-  byTag: Record<string, number>
-  /** Files edited, most recent first. */
-  files: string[]
-}
-
-/** What the running turn has done so far. */
-export type TurnTally = { byTag: Record<string, number>; files: string[] }
-
 /** A file git reports as changed. */
 export type GitFile = {
   path: string
@@ -118,12 +104,6 @@ declare module 'claude-code' {
       logos: Shaped<Record<string, string | null>>
       /** The chosen palette's id: night, miami, outrun or cyber. */
       palette: string
-      /** The running turn's tool calls and edits. */
-      tally: Shaped<TurnTally>
-      /** Finished turns, oldest first, the last 40. */
-      timeline: Shaped<TurnRecord[]>
-      /** The timeline block the pane has opened, by turn number; null when none is. */
-      openTurn: number | null
       /** The Git section: branch and changed files, as of the last refresh. */
       git: Shaped<GitInfo | null>
       /** The diff of the file the Git section has opened. */
@@ -134,6 +114,12 @@ declare module 'claude-code' {
       diffExpanded: boolean
       /** True when the Git section is folded down to its heading. */
       gitCollapsed: boolean
+      /** The session pane's sections, by id, in the order the person arranged them. */
+      sectionOrder: Shaped<string[]>
+      /** True while the pane shows its Arrange list. */
+      isArranging: boolean
+      /** True when the Files edited section is folded down to its heading. */
+      filesCollapsed: boolean
     }
   }
 }

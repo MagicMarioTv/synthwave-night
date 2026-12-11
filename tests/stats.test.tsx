@@ -1,4 +1,5 @@
 import { expect, test } from 'claude-code/testing'
+import Arrange from '../hooks/arrange'
 
 const PANE = {
   plugin: 'synthwave-night',
@@ -31,7 +32,7 @@ test('the pane counts tool calls by type and lists edited files, on every surfac
     const ui = await $.ui.mount({ ...PANE, surface })
 
     expect((await ui.find({ type: 'Text', text: /TOOL CALLS/ }))?.text).toBe('TOOL CALLS · 4')
-    expect((await ui.find({ type: 'Text', text: /FILES EDITED/ }))?.text).toBe('FILES EDITED · 1')
+    expect((await ui.find({ type: 'Text', text: /FILES EDITED/ }))?.text).toBe('▾ FILES EDITED · 1')
     expect((await ui.find({ type: 'Text', text: /app\.ts/ }))?.text).toBe('◆ app.ts ×2')
     expect((await ui.find({ type: 'Text', text: /No finished turns/ }))?.text).toBe('No finished turns yet.')
     await ui.unmount()
@@ -223,8 +224,8 @@ test('the connector popup draws a kept logo, and a letter tile where there is no
   await ui.press({ key: 'connectors-connected' })
   const image = await ui.find({ type: 'Image' })
   expect(image?.props.alt).toBe('Slack logo')
-  const tile = await ui.find({ type: 'Svg' })
-  expect(tile?.props.alt).toBe('Browser logo')
+  const tiles = (await ui.findAll({ type: 'Svg' })).map(n => n.props.alt)
+  expect(tiles).toContain('Browser logo')
   await ui.unmount()
 })
 
@@ -261,33 +262,6 @@ test('the palette command switches colors, backdrop and pane accents, and keeps 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect((await ui.find({ type: 'Text', text: /^TOOL CALLS/ }))?.props.color).toBe('#00e5ff')
   await ui.unmount()
-})
-
-test('the timeline records each turn and opens it to show what it did', async ($, on) => {
-  let clock = 0
-  on('clock.now', () => ({ value: (clock += 20000) }))
-  on('turn.start', (_, e) => ({ turnId: e.turnId }))
-  on('turn.complete', () => ({ text: '' }))
-  on('tool.call', () => ({ result: {} }))
-  on('ui.log', () => ({ value: undefined }))
-
-  await $.turn.start({ text: 'go', turnId: 't1' })
-  await $.tool.call({ tool: 'Write', file_path: '/proj/src/app.ts', content: 'x' })
-  await $.tool.call({ tool: 'Bash', command: 'ls' })
-  await $.tool.call({ tool: 'Bash', command: 'pwd' })
-  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
-
-  for (const surface of ['terminal', 'desktop'] as const) {
-    const ui = await $.ui.mount({ ...PANE, surface })
-    expect((await ui.find({ type: 'Text', text: /^TIMELINE/ }))?.text).toBe('TIMELINE · 1')
-    await ui.press({ key: 'turn-1' })
-    expect((await ui.find({ type: 'Text', text: /^TURN 1/ }))?.text).toMatch(/^TURN 1 · \d+s · 3 tool calls$/)
-    expect((await ui.find({ type: 'Text', text: /^SHELL/ }))?.text).toBe('SHELL 2  ')
-    expect((await ui.find({ type: 'Text', text: /app\.ts/ }))?.text).toBe('◆ app.ts')
-    await ui.press({ key: 'turn-1' })
-    expect(await ui.find({ type: 'Text', text: /^TURN 1/ })).toBeUndefined()
-    await ui.unmount()
-  }
 })
 
 test('the git section shows the branch, changed files and a file diff', async ($, on) => {
@@ -404,5 +378,158 @@ test('the status band shows the repository and the worktree or branch', async ($
   const ui = await $.ui.mount({ ...(BAND as object), surface: 'desktop' } as never)
   expect((await ui.find({ type: 'Text', text: /^◆/ }))?.text).toBe('◆ sample')
   expect((await ui.find({ type: 'Text', text: /^⑂/ }))?.text).toBe('⑂ worktree-sample')
+  await ui.unmount()
+})
+
+test('the pane palette picker switches palettes with one click', async ($, on) => {
+  const tints: unknown[] = []
+  const kept: string[] = []
+  on('theme.set', (_, e) => {
+    const glass = e.backdrop?.glass
+    tints.push(glass === false ? undefined : glass?.tint)
+    return { value: { isDrawn: true, requestId: 'theme' } }
+  })
+  on('store.set', (_, e) => {
+    kept.push(JSON.stringify(e))
+    return { value: undefined }
+  })
+  on('ui.log', () => ({ value: undefined }))
+
+  const desk = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const alts = (await desk.findAll({ type: 'Svg' })).map(n => n.props.alt)
+  expect(alts).toContain('Synthwave night palette, in use')
+  expect(alts).toContain('Outrun red palette')
+  await desk.press({ key: 'palette-outrun' })
+  expect(tints.at(-1)).toBe('#140608')
+  expect(kept.at(-1)).toContain('outrun')
+  const after = (await desk.findAll({ type: 'Svg' })).map(n => n.props.alt)
+  expect(after).toContain('Outrun red palette, in use')
+  await desk.unmount()
+
+  const term = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await term.find({ type: 'Button', key: 'palette-outrun' }))?.text).toBe('◉ ██████ Outrun red')
+  expect((await term.find({ type: 'Button', key: 'palette-cyber' }))?.text).toBe('○ ██████ Cyber teal')
+  await term.press({ key: 'palette-cyber' })
+  expect(tints.at(-1)).toBe('#04121a')
+  await term.unmount()
+})
+
+// The order the pane's section headings come in, by the words they start with.
+const HEADS = /^(▾ )?(PALETTE|BACKGROUND|▸ GIT|▾ GIT|GIT|CONTEXT|CONNECTORS|TOOL CALLS|FILES EDITED|TURN TIMES)/
+async function headings(ui: { findAll: (q: object) => Promise<{ text?: string }[]> }): Promise<string[]> {
+  return (await ui.findAll({ type: 'Text', text: HEADS })).map(n => (n.text ?? '').replace(/^[▾▸] /, '').split(' ')[0] ?? '')
+}
+
+test('the pane draws its sections in the arranged order, and Reset puts them back', async ($, on) => {
+  const kept: unknown[] = []
+  on('store.set', (_, e) => {
+    kept.push(e)
+    return { value: undefined }
+  })
+  on('ui.log', () => ({ value: undefined }))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const before = await headings(ui)
+  expect(before.indexOf('PALETTE')).toBeLessThan(before.indexOf('TOOL'))
+
+  await ui.press({ key: 'arrange' })
+  expect(await ui.find({ type: 'Client', key: 'arrange-list' })).toBeDefined()
+  // Drag Tool calls (row 7) to the top.
+  await ui.pointer({ type: 'down', x: 2, y: 7, button: 'left' })
+  await ui.pointer({ type: 'move', x: 2, y: 3, button: 'left' })
+  await ui.pointer({ type: 'move', x: 2, y: -2, button: 'left' })
+  await ui.pointer({ type: 'up', x: 2, y: -2, button: 'left' })
+  expect((await headings(ui))[0]).toBe('TOOL')
+  // A post naming unknown sections keeps only the known ones.
+  await ui.post({ order: ['tools', 'palette', 'nonsense'] })
+  const after = await headings(ui)
+  expect(after[0]).toBe('TOOL')
+  expect(after[1]).toBe('PALETTE')
+  expect(after).toContain('CONNECTORS')
+  expect(JSON.stringify(kept.at(-1))).toContain('tools')
+  expect(JSON.stringify(kept.at(-1))).not.toContain('nonsense')
+
+  await ui.press({ key: 'arrange-reset' })
+  expect((await headings(ui))[0]).toBe('PALETTE')
+  await ui.unmount()
+})
+
+test('without a drag region the pane offers arrows to move a section', async ($, on) => {
+  on('store.set', () => ({ value: undefined }))
+  on('ui.log', () => ({ value: undefined }))
+  const ui = await $.ui.mount({ ...PANE, surface: 'mobile' })
+  await ui.press({ key: 'arrange' })
+  expect(await ui.find({ type: 'Client' })).toBeUndefined()
+  await ui.press({ key: 'down-palette' })
+  await ui.press({ key: 'arrange' })
+  const order = await headings(ui)
+  expect(order.indexOf('BACKGROUND')).toBeLessThan(order.indexOf('PALETTE'))
+  await ui.unmount()
+})
+
+test('a saved order comes back in a new session', async ($, on) => {
+  on('store.get', (_, e) => ({ value: (e as { key?: string }).key === 'sectionOrder' ? ['turns', 'git'] : undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('store.delete', () => ({ value: undefined }))
+  on('command.register', () => ({ value: { command: 'x' } }))
+  on('theme.set', () => ({ value: { isDrawn: true, requestId: 'theme' } }))
+  on('ui.log', () => ({ value: undefined }))
+  on('ui.status', () => ({ value: undefined }))
+  on('process.run', () => ({ value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('clock.now', () => ({ value: 0 }))
+  on('clock.every', () => ({ value: undefined }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const order = await headings(ui)
+  expect(order[0]).toBe('TURN')
+  expect(order[1]).toBe('GIT')
+  await ui.unmount()
+})
+
+test('the drag list moves a row where the pointer lets go', () => {
+  type Node = { tag: string; props: Record<string, unknown> }
+  const make = (tag: string) => (props: Record<string, unknown>) => ({ tag, props }) as never
+  let pointer: (e: object) => void = () => undefined
+  const posts: unknown[] = []
+  const surface = {
+    elements: { Box: make('Box'), Text: make('Text') },
+    state: undefined as unknown,
+    setState(next: unknown) {
+      surface.state = next
+    },
+    onPointer(fn: (e: object) => void) {
+      pointer = fn
+      return () => undefined
+    },
+    onKey() {
+      return () => undefined
+    },
+    post(data: unknown) {
+      posts.push(data)
+    },
+  }
+  const props = { order: ['palette', 'git', 'context'], labels: { palette: 'Palette', git: 'Git', context: 'Context' }, accent: '#ff3ea5', second: '#2de2e6' }
+  const draw = () => (Arrange(props as never, surface as never) as unknown as Node).props.children as Node[]
+  draw()
+  pointer({ type: 'down', button: 'left', x: 1, y: 0 })
+  pointer({ type: 'move', button: 'left', x: 1, y: 2.4 })
+  const mid = draw().map(n => n.props.children)
+  expect(mid).toEqual(['⠿ Git', '⠿ Context', '▶ Palette'])
+  pointer({ type: 'up', button: 'left', x: 1, y: 2.4 })
+  expect(posts).toEqual([{ order: ['git', 'context', 'palette'] }])
+})
+
+test('the files edited heading folds the list away and back', async ($, on) => {
+  on('store.set', () => ({ value: undefined }))
+  on('tool.call', () => ({ result: {} }))
+  await $.tool.call({ tool: 'Edit', file_path: '/src/app.ts', old_string: 'a', new_string: 'b' } as never)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ type: 'Button', key: 'files-fold' }))?.text).toBe('▾ FILES EDITED · 1')
+  expect(await ui.find({ type: 'Text', text: /app\.ts/ })).toBeDefined()
+  await ui.press({ key: 'files-fold' })
+  expect((await ui.find({ type: 'Button', key: 'files-fold' }))?.text).toBe('▸ FILES EDITED · 1')
+  expect(await ui.find({ type: 'Text', text: /app\.ts/ })).toBeUndefined()
+  await ui.press({ key: 'files-fold' })
+  expect(await ui.find({ type: 'Text', text: /app\.ts/ })).toBeDefined()
   await ui.unmount()
 })

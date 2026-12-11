@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register, ThemeSetArgs, ToolCallResult } from 'claude-code'
+import type { EngineInterface, Register, ThemeSetArgs, ToolCallResult, ClientProps, ElementConstructor, RenderNode } from 'claude-code'
 
-import type { BackgroundTask, ContextRow, GitDiff, GitFile, GitInfo, SessionSnapshot, SessionStats, Tag, TurnRecord, TurnTally } from '../types'
+import type { BackgroundTask, ContextRow, GitDiff, GitFile, GitInfo, SessionSnapshot, SessionStats, Tag } from '../types'
 
 import { makeColors } from './make-colors.js'
 
@@ -871,31 +871,19 @@ async function applyPalette($: EngineInterface, p: Palette): Promise<void> {
 const palette = atom({ plugin: 'synthwave-night', key: 'palette' } as const, 'night')
 const PALETTE_STORE = 'palette'
 
-// The timeline: one record per finished turn.
-const EMPTY_TALLY: TurnTally = { byTag: {}, files: [] }
-const tally = atom({ plugin: 'synthwave-night', key: 'tally' } as const, EMPTY_TALLY, { shape: 'tally-1' })
-const timeline = atom({ plugin: 'synthwave-night', key: 'timeline' } as const, [] as TurnRecord[], { shape: 'timeline-1' })
-const openTurn = atom({ plugin: 'synthwave-night', key: 'openTurn' } as const, null)
-
-function tallyCall(t: TurnTally, label: string, path: string | undefined): TurnTally {
-  const byTag = { ...t.byTag, [label]: (t.byTag[label] ?? 0) + 1 }
-  const files = path === undefined ? t.files : [path, ...t.files.filter(f => f !== path)].slice(0, 20)
-  return { byTag, files }
+// Switches to a palette and keeps the choice for new sessions.
+async function choosePalette($: EngineInterface, p: Palette): Promise<void> {
+  await update($, palette, () => p.id)
+  await $.store.set(PALETTE_STORE, p.id)
+  await applyPalette($, p)
 }
 
-// A turn's color: that of its most-used tool type; gray when it used none.
-function turnColor(t: TurnRecord): string {
-  let best: Tag | undefined
-  let most = 0
-  for (const tag of TAG_ORDER) {
-    const n = t.byTag[tag.label] ?? 0
-    if (n > most) {
-      most = n
-      best = tag
-    }
-  }
-  return best?.color ?? '#6b5a8c'
+// A small picture of a palette for the pane's picker: its sky, sun and grid.
+function swatch(p: Palette, isCurrent: boolean): string {
+  const ring = isCurrent ? `<rect x="1.5" y="1.5" width="73" height="45" rx="9" fill="none" stroke="${p.accent}" stroke-width="3"/>` : ''
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 76 48" width="76" height="48"><defs><linearGradient id="s${p.id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${p.sky[1]}"/><stop offset="1" stop-color="${p.sky[3]}"/></linearGradient><linearGradient id="u${p.id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${p.sun[0]}"/><stop offset="1" stop-color="${p.sun[2]}"/></linearGradient><clipPath id="c${p.id}"><rect x="4" y="4" width="68" height="40" rx="7"/></clipPath></defs><g clip-path="url(#c${p.id})"><rect x="4" y="4" width="68" height="26" fill="url(#s${p.id})"/><circle cx="38" cy="30" r="13" fill="url(#u${p.id})"/><rect x="4" y="30" width="68" height="14" fill="${p.floor[0]}"/><line x1="4" y1="30" x2="72" y2="30" stroke="${p.horizon}" stroke-width="1.5"/><g stroke="${p.grid}" stroke-width="1" stroke-opacity="0.8"><line x1="38" y1="30" x2="8" y2="44"/><line x1="38" y1="30" x2="24" y2="44"/><line x1="38" y1="30" x2="38" y2="44"/><line x1="38" y1="30" x2="52" y2="44"/><line x1="38" y1="30" x2="68" y2="44"/><line x1="4" y1="35" x2="72" y2="35"/><line x1="4" y1="40" x2="72" y2="40"/></g></g>${ring}</svg>`
 }
+
 
 
 // The Git section: branch, upstream, ahead and behind, and the changed files, read by running git.
@@ -905,9 +893,45 @@ const openFile = atom({ plugin: 'synthwave-night', key: 'openFile' } as const, n
 const DIFF_LINES = 80
 // How many diff lines an opened file shows before its caret expands it.
 const DIFF_PREVIEW = 8
+// The session pane's sections, in their default order; the person can drag them into any other.
+const SECTIONS: { id: string; label: string }[] = [
+  { id: 'palette', label: 'Palette' },
+  { id: 'background', label: 'Background' },
+  { id: 'git', label: 'Git' },
+  { id: 'context', label: 'Context' },
+  { id: 'usage', label: 'Usage' },
+  { id: 'connectors', label: 'Connectors' },
+  { id: 'memory', label: 'Memory & tools' },
+  { id: 'tools', label: 'Tool calls' },
+  { id: 'files', label: 'Files edited' },
+  { id: 'turns', label: 'Turn times' },
+]
+const SECTION_LABELS: Record<string, string> = Object.fromEntries(SECTIONS.map(x => [x.id, x.label]))
+const DEFAULT_ORDER = SECTIONS.map(x => x.id)
+const ORDER_STORE = 'sectionOrder'
+const sectionOrder = atom({ plugin: 'synthwave-night', key: 'sectionOrder' } as const, DEFAULT_ORDER, { shape: 'order-1' })
+const isArranging = atom({ plugin: 'synthwave-night', key: 'isArranging' } as const, false)
+
+// A saved order made whole: known ids in the saved order, then any it lacks (a section
+// a later version added) in their default places at the end.
+function wholeOrder(saved: unknown): string[] {
+  const known = Array.isArray(saved) ? saved.filter((id): id is string => typeof id === 'string' && id in SECTION_LABELS) : []
+  const unique = [...new Set(known)]
+  return [...unique, ...DEFAULT_ORDER.filter(id => !unique.includes(id))]
+}
+
+async function saveOrder($: EngineInterface, order: string[]): Promise<void> {
+  const whole = wholeOrder(order)
+  await update($, sectionOrder, () => whole)
+  await $.store.set(ORDER_STORE, whole).catch(() => undefined)
+}
+
 // Whether the Git section is folded to its heading, kept across sessions.
 const gitCollapsed = atom({ plugin: 'synthwave-night', key: 'gitCollapsed' } as const, false)
 const GIT_COLLAPSED_STORE = 'gitCollapsed'
+// Whether the Files edited section is folded to its heading, kept across sessions.
+const filesCollapsed = atom({ plugin: 'synthwave-night', key: 'filesCollapsed' } as const, false)
+const FILES_COLLAPSED_STORE = 'filesCollapsed'
 const diffExpanded = atom({ plugin: 'synthwave-night', key: 'diffExpanded' } as const, false)
 
 function gitStatusLetter(xy: string): string {
@@ -1050,11 +1074,6 @@ function dirName(path: string): string {
   return cut === -1 ? '' : path.slice(0, cut + 1)
 }
 
-// A block's width in cells, by how long the turn took.
-function turnWidth(seconds: number): number {
-  return seconds < 15 ? 1 : seconds < 60 ? 2 : seconds < 300 ? 3 : 4
-}
-
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const kept = await $.store.get(PALETTE_STORE).catch(() => undefined)
@@ -1088,7 +1107,14 @@ export const register: Register = on => {
     loadLogos($).catch(() => undefined)
     refreshGit($).catch(error => $.ui.log(`git: ${String(error)}`))
     const keptFold = await $.store.get(GIT_COLLAPSED_STORE).catch(() => undefined)
+    await update($, sectionOrder, () => wholeOrder(undefined))
+    const keptOrder = await $.store.get(ORDER_STORE).catch(() => undefined)
+    if (keptOrder !== undefined) {
+      await update($, sectionOrder, () => wholeOrder(keptOrder))
+    }
     await update($, gitCollapsed, () => keptFold === true)
+    const keptFilesFold = await $.store.get(FILES_COLLAPSED_STORE).catch(() => undefined)
+    await update($, filesCollapsed, () => keptFilesFold === true)
 
     return next(e)
   })
@@ -1112,6 +1138,17 @@ export const register: Register = on => {
     return next(e)
   })
 
+  on('ui.message', async ($, e, next) => {
+    if (e.element !== 'arrange-list') {
+      return next(e)
+    }
+    const data = e.data as { order?: unknown } | null
+    if (data !== null && typeof data === 'object' && Array.isArray(data.order)) {
+      await saveOrder($, data.order as string[])
+    }
+    return {}
+  })
+
   on('command.run', { command: 'synthwave-stats' }, async $ => {
     await refreshSnapshot($).catch(error => $.ui.log(`snapshot: ${String(error)}`))
     await refreshAgents($).catch(() => undefined)
@@ -1131,9 +1168,7 @@ export const register: Register = on => {
     if (chosen === undefined) {
       return { text: `No palette "${wanted}". Choose ${PALETTES.map(p => p.id).join(', ')}.` }
     }
-    await update($, palette, () => chosen.id)
-    await $.store.set(PALETTE_STORE, chosen.id)
-    await applyPalette($, chosen)
+    await choosePalette($, chosen)
     return { text: `Palette set to ${chosen.label}. It stays for new sessions too.` }
   })
 
@@ -1142,7 +1177,6 @@ export const register: Register = on => {
       await update($, isWorking, () => true)
       const t = await $.clock.now()
       await update($, turnStartedAt, () => t)
-      await update($, tally, () => EMPTY_TALLY)
     }
     return next(e)
   })
@@ -1157,9 +1191,6 @@ export const register: Register = on => {
         const seconds = Math.max(0, Math.round((t - began) / 1000))
         await update($, stats, s => ({ ...s, turns: [...s.turns, seconds].slice(-30) }))
         await update($, turnStartedAt, () => null)
-        const done = await read($, tally)
-        await update($, timeline, list => [...list, { n: (list[list.length - 1]?.n ?? 0) + 1, seconds, byTag: done.byTag, files: done.files }].slice(-40))
-        await update($, tally, () => EMPTY_TALLY)
       }
       await refreshSnapshot($).catch(error => $.ui.log(`snapshot: ${String(error)}`))
       refreshGit($).catch(error => $.ui.log(`git: ${String(error)}`))
@@ -1173,7 +1204,6 @@ export const register: Register = on => {
     const label = tagFor(e.tool)?.label ?? 'OTHER'
     const path = label === 'EDIT' && 'file_path' in e && typeof e.file_path === 'string' ? e.file_path : undefined
     update($, stats, s => recordCall(s, label, path)).catch(() => undefined)
-    update($, tally, t => tallyCall(t, label, path)).catch(() => undefined)
     return next(e)
   })
 
@@ -1244,13 +1274,12 @@ export const register: Register = on => {
     const groupOpen = await read($, openConnectors)
     const logoMap = await read($, logos)
     const pal = paletteFor(await read($, palette))
-    const turnsDone = await read($, timeline)
-    const turnOpen = await read($, openTurn)
     const git = await read($, gitInfo)
     const diffShown = await read($, gitDiff)
     const fileOpen = await read($, openFile)
     const isDiffExpanded = await read($, diffExpanded)
     const isGitCollapsed = await read($, gitCollapsed)
+    const isFilesCollapsed = await read($, filesCollapsed)
     const freshen = async () => {
       const t = await $.clock.now()
       await update($, now, () => t)
@@ -1412,62 +1441,8 @@ export const register: Register = on => {
       )
     }
 
-    // The timeline: a neon block per finished turn; open one for what it did.
-    const opened = turnsDone.find(t => t.n === turnOpen)
-    const timelineView =
-      turnsDone.length === 0 ? (
-        <Text dimColor>No finished turns yet.</Text>
-      ) : (
-        <Box flexDirection="column">
-          <Box flexDirection="row" flexWrap="wrap">
-            {turnsDone.map(t => {
-              const isOpen = t.n === turnOpen
-              const width = turnWidth(t.seconds)
-              return (
-                <Button
-                  key={`turn-${t.n}`}
-                  plain
-                  label={`${isOpen ? 'Close' : 'Open'} turn ${t.n}, ${formatSeconds(t.seconds)}`}
-                  onPress={() => update($, openTurn, current => (current === t.n ? null : t.n))}
-                >
-                  <Text backgroundColor={turnColor(t)} color={pal.surfaces[0]} bold>
-                    {isOpen ? '▼'.padEnd(width) : ' '.repeat(width)}
-                  </Text>
-                  <Text> </Text>
-                </Button>
-              )
-            })}
-          </Box>
-          {opened !== undefined && (
-            <Box flexDirection="column" paddingLeft={1} borderStyle="round" borderColor={turnColor(opened)}>
-              <Text color={turnColor(opened)} bold>
-                {`TURN ${opened.n} · ${formatSeconds(opened.seconds)} · ${Object.values(opened.byTag).reduce((a, b) => a + b, 0)} tool calls`}
-              </Text>
-              {Object.keys(opened.byTag).length === 0 ? (
-                <Text dimColor>No tools: a reply only.</Text>
-              ) : (
-                <Text>
-                  {TAG_ORDER.filter(tag => (opened.byTag[tag.label] ?? 0) > 0).map(tag => (
-                    <Text color={tag.color} bold>
-                      {`${tag.label} ${opened.byTag[tag.label] ?? 0}  `}
-                    </Text>
-                  ))}
-                </Text>
-              )}
-              {opened.files.slice(0, 6).map(f => (
-                <Text wrap="truncate-middle">
-                  <Text color={pal.accent}>◆ </Text>
-                  {baseName(f)}
-                </Text>
-              ))}
-              {opened.files.length > 6 && <Text dimColor>and {opened.files.length - 6} more files</Text>}
-            </Box>
-          )}
-        </Box>
-      )
-
-    const sessionView = (
-      <Box flexDirection="column" gap={1}>
+    const sections: Record<string, RenderNode | false> = {
+      background: (
         <Box flexDirection="column">
           {heading(`BACKGROUND · ${bgTasks.length + bgAgents.length}`)}
           {bgTasks.length + bgAgents.length === 0 ? (
@@ -1525,7 +1500,8 @@ export const register: Register = on => {
             })
           )}
         </Box>
-
+      ),
+      git: (
         <Box flexDirection="column">
           <Button
             key="git-fold"
@@ -1645,13 +1621,15 @@ export const register: Register = on => {
             </Box>
           )}
         </Box>
-
+      ),
+      context: (
         <Box flexDirection="column">
           {heading('CONTEXT')}
           {contextView}
         </Box>
-
-        {snap !== null && (snap.costUsd !== null || snap.rateLimits.length > 0) && (
+      ),
+      usage: (
+        snap !== null && (snap.costUsd !== null || snap.rateLimits.length > 0) && (
           <Box flexDirection="column">
             {heading('USAGE')}
             {snap.costUsd !== null && line('Cost', `$${snap.costUsd.toFixed(2)}`, '#3cf2a0')}
@@ -1659,8 +1637,9 @@ export const register: Register = on => {
               line(rateLabel(r.kind), `${Math.round(r.percentUsed)}% used`, r.percentUsed >= 80 ? '#ff4d6d' : '#f7eeff'),
             )}
           </Box>
-        )}
-
+        )
+      ),
+      connectors: (
         <Box flexDirection="column">
           {heading(`CONNECTORS · ${servers.length}`)}
           {servers.length === 0 ? (
@@ -1695,8 +1674,9 @@ export const register: Register = on => {
             </Box>
           )}
         </Box>
-
-        {snap !== null && (
+      ),
+      memory: (
+        snap !== null && (
           <Box flexDirection="column">
             {heading('MEMORY & TOOLS')}
             {line('Memory', `${snap.memoryFiles} ${snap.memoryFiles === 1 ? 'file' : 'files'}`)}
@@ -1704,19 +1684,9 @@ export const register: Register = on => {
             {line('MCP tools', String(snap.mcpTools))}
             {line('Agents', String(snap.agents))}
           </Box>
-        )}
-
-        <Button
-          key="refresh"
-          label="Refresh"
-          onPress={() => {
-            refreshSnapshot($).catch(error => $.ui.log(`snapshot: ${String(error)}`))
-            refreshAgents($).catch(() => undefined)
-            refreshGit($).catch(error => $.ui.log(`git: ${String(error)}`))
-          }}
-        />
-      </Box>
-    )
+        )
+      ),
+    }
     const total = Object.values(s.byTag).reduce((a, b) => a + b, 0)
     const finished = s.turns.length
     const average = finished === 0 ? 0 : Math.round(s.turns.reduce((a, b) => a + b, 0) / finished)
@@ -1746,37 +1716,75 @@ export const register: Register = on => {
       turnView = <Text color="#2de2e6">{s.turns.map(x => ticks[Math.min(7, Math.floor((x / tmax) * 7))]).join('')}</Text>
     }
 
-    return (
-      <Box flexDirection="column" gap={1} padding={isGraphic ? 1 : 0}>
-        <Text color={pal.accent} bold>
-          ▶ SESSION
-        </Text>
-
-        {sessionView}
-
-        <Text color={pal.accent} bold>
-          ▶ ACTIVITY
-        </Text>
-
-        <Box flexDirection="column">
-          <Text color={pal.second} bold>
-            TIMELINE · {turnsDone.length}
-          </Text>
-          {timelineView}
+    // The palette picker: a swatch per palette; the current one is ringed.
+    let pickerView
+    if (e.surface === 'desktop' || e.surface === 'mobile') {
+      const { Svg } = $.ui.resolve(e)
+      pickerView = (
+        <Box flexDirection="row" flexWrap="wrap" gap={1}>
+          {PALETTES.map(p => (
+            <Button key={`palette-${p.id}`} plain label={`Use the ${p.label} palette`} onPress={() => choosePalette($, p)}>
+              <Box flexDirection="column" alignItems="center">
+                <Svg source={swatch(p, p.id === pal.id)} alt={`${p.label} palette${p.id === pal.id ? ', in use' : ''}`} width={76} height={48} />
+                <Text color={p.id === pal.id ? p.accent : undefined} dimColor={p.id !== pal.id} bold={p.id === pal.id} size="caption">
+                  {p.label}
+                </Text>
+              </Box>
+            </Button>
+          ))}
         </Box>
+      )
+    } else {
+      pickerView = (
+        <Box flexDirection="column">
+          {PALETTES.map(p => (
+            <Button key={`palette-${p.id}`} plain label={`Use the ${p.label} palette`} onPress={() => choosePalette($, p)}>
+              <Text>
+                <Text color={p.id === pal.id ? p.accent : undefined} dimColor={p.id !== pal.id}>
+                  {p.id === pal.id ? '◉ ' : '○ '}
+                </Text>
+                <Text color={p.accent}>██</Text>
+                <Text color={p.second}>██</Text>
+                <Text color={p.third}>██</Text>
+                <Text bold={p.id === pal.id} dimColor={p.id !== pal.id}>{` ${p.label}`}</Text>
+              </Text>
+            </Button>
+          ))}
+        </Box>
+      )
+    }
 
+    sections.palette = (
+        <Box flexDirection="column">
+          {heading('PALETTE')}
+          {pickerView}
+        </Box>
+    )
+    sections.tools = (
         <Box flexDirection="column">
           <Text color={pal.second} bold>
             TOOL CALLS · {total}
           </Text>
           {total === 0 ? <Text dimColor>No tool calls yet.</Text> : tagView}
         </Box>
-
+    )
+    sections.files = (
         <Box flexDirection="column">
-          <Text color={pal.second} bold>
-            FILES EDITED · {s.files.length}
-          </Text>
-          {s.files.length === 0 ? (
+          <Button
+            key="files-fold"
+            plain
+            label={isFilesCollapsed ? 'Expand the Files edited section' : 'Collapse the Files edited section'}
+            onPress={async () => {
+              const folded = !isFilesCollapsed
+              await update($, filesCollapsed, () => folded)
+              $.store.set(FILES_COLLAPSED_STORE, folded).catch(() => undefined)
+            }}
+          >
+            <Text color={pal.second} bold>
+              {`${isFilesCollapsed ? '▸' : '▾'} FILES EDITED · ${s.files.length}`}
+            </Text>
+          </Button>
+          {isFilesCollapsed ? null : s.files.length === 0 ? (
             <Text dimColor>No files edited yet.</Text>
           ) : (
             s.files.slice(0, 12).map(f => (
@@ -1787,9 +1795,10 @@ export const register: Register = on => {
               </Text>
             ))
           )}
-          {s.files.length > 12 && <Text dimColor>and {s.files.length - 12} more</Text>}
+          {!isFilesCollapsed && s.files.length > 12 && <Text dimColor>and {s.files.length - 12} more</Text>}
         </Box>
-
+    )
+    sections.turns = (
         <Box flexDirection="column">
           <Text color={pal.second} bold>
             TURN TIMES · {finished}
@@ -1805,6 +1814,78 @@ export const register: Register = on => {
             </Box>
           )}
         </Box>
+    )
+
+    const order = await read($, sectionOrder)
+    const arranging = await read($, isArranging)
+    const { Client } = $.ui.resolve(e) as { Client?: ElementConstructor<ClientProps> }
+    const canDrag = (e.surface === 'terminal' || e.surface === 'desktop') && Client !== undefined
+    const move = (id: string, step: number) => async () => {
+      const at = order.indexOf(id)
+      const to = at + step
+      if (at === -1 || to < 0 || to >= order.length) {
+        return
+      }
+      const next = order.slice()
+      next.splice(at, 1)
+      next.splice(to, 0, id)
+      await saveOrder($, next)
+    }
+    const arrangeView = (
+      <Box flexDirection="column">
+        <Button
+          key="arrange"
+          plain
+          label={arranging ? 'Done arranging the pane' : 'Arrange the pane sections'}
+          onPress={() => update($, isArranging, current => !current)}
+        >
+          <Text color={pal.accent} bold>
+            {arranging ? '▾ ⇅ ARRANGE · done' : '▸ ⇅ ARRANGE'}
+          </Text>
+        </Button>
+        {arranging && (
+          <Box flexDirection="column" borderStyle="round" borderColor={pal.accent} paddingLeft={1} paddingRight={1}>
+            <Text dimColor>{canDrag ? 'Drag a section up or down. Or click one, then shift+↑ and shift+↓.' : 'Move a section with its arrows.'}</Text>
+            {canDrag && Client !== undefined ? (
+              <Client
+                key="arrange-list"
+                module="./arrange.tsx"
+                props={{ order, labels: SECTION_LABELS, accent: pal.accent, second: pal.second }}
+              />
+            ) : (
+              order.map((id, i) => (
+                <Box flexDirection="row" gap={1}>
+                  <Button key={`up-${id}`} plain label={`Move ${SECTION_LABELS[id] ?? id} up`} onPress={move(id, -1)}>
+                    <Text dimColor={i === 0}>↑</Text>
+                  </Button>
+                  <Button key={`down-${id}`} plain label={`Move ${SECTION_LABELS[id] ?? id} down`} onPress={move(id, 1)}>
+                    <Text dimColor={i === order.length - 1}>↓</Text>
+                  </Button>
+                  <Text>{SECTION_LABELS[id] ?? id}</Text>
+                </Box>
+              ))
+            )}
+            <Button key="arrange-reset" plain label="Put the sections back in their first order" onPress={() => saveOrder($, DEFAULT_ORDER)}>
+              <Text color={pal.second}>↺ Reset order</Text>
+            </Button>
+          </Box>
+        )}
+      </Box>
+    )
+
+    return (
+      <Box flexDirection="column" gap={1} padding={isGraphic ? 1 : 0}>
+        {arrangeView}
+        {order.map(id => sections[id] ?? null)}
+        <Button
+          key="refresh"
+          label="Refresh"
+          onPress={() => {
+            refreshSnapshot($).catch(error => $.ui.log(`snapshot: ${String(error)}`))
+            refreshAgents($).catch(() => undefined)
+            refreshGit($).catch(error => $.ui.log(`git: ${String(error)}`))
+          }}
+        />
         {popup}
       </Box>
     )
