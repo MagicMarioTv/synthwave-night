@@ -1,0 +1,5 @@
+{
+  "name": "synthwave-night",
+  "owner": { "name": "MagicMarioTv" },
+  "plugins": [{ "name": "synthwave-night", "source": "./" }]
+}
