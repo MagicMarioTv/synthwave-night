@@ -120,6 +120,12 @@ declare module 'claude-code' {
       isArranging: boolean
       /** True when the Files edited section is folded down to its heading. */
       filesCollapsed: boolean
+      /** When the last minute's tool calls came, by clock time, for the speedometer. */
+      callTimes: Shaped<number[]>
+      /** Skyline windows lit: the files edited this session. */
+      litWindows: number
+      /** The seasonal sky: auto (by the calendar), off, or one season held. */
+      seasonMode: string
     }
   }
 }

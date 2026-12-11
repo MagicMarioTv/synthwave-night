@@ -122,7 +122,204 @@ function colorsFor(p: Palette) {
 // the car sways and its taillights blaze. Idle, the car is parked and the grid still.
 const HORIZON = 600
 
-function buildScene(p: Palette, isBusy: boolean): string {
+// What the scene shows beyond the palette and whether Claude works.
+type SceneExtras = {
+  /** Tool calls in the last minute, for the speedometer. */
+  speed: number
+  /** How many skyline windows are lit: one for each file edited this session. */
+  lit: number
+  /** The seasonal sky to draw, or null for none. */
+  season: Season | null
+  /** Seconds on the clock: every animation starts at the phase this time puts it at, so a
+   * redrawn scene carries on where the last one was instead of jumping back to the start. */
+  t: number
+}
+
+type Season = 'snow' | 'fireworks' | 'spooky' | 'hearts' | 'petals'
+const SEASONS: Season[] = ['snow', 'fireworks', 'spooky', 'hearts', 'petals']
+
+// The sky the calendar calls for on a local date, or null on an ordinary day.
+function seasonOn(date: Date): Season | null {
+  const m = date.getMonth() + 1
+  const d = date.getDate()
+  if ((m === 12 && d === 31) || (m === 1 && d === 1) || (m === 7 && d === 4)) {
+    return 'fireworks'
+  }
+  if (m === 12) {
+    return 'snow'
+  }
+  if (m === 10 && d >= 24) {
+    return 'spooky'
+  }
+  if (m === 2 && d >= 10 && d <= 14) {
+    return 'hearts'
+  }
+  if ((m === 3 && d >= 20) || m === 4) {
+    return 'petals'
+  }
+  return null
+}
+
+// A negative animation delay that puts a loop of `period` seconds where the clock says.
+function phase(t: number, period: number, offset = 0): string {
+  return `-${(((t + offset) % period) + period) % period}s`
+}
+
+function seeded(start: number): () => number {
+  let seed = start
+  return () => {
+    seed = (seed * 9301 + 49297) % 233280
+    return seed / 233280
+  }
+}
+
+// The speedometer: a neon half-dial left of the car, its needle at tool calls per minute.
+const SPEED_MAX = 30
+function speedometer(p: Palette, speed: number, isBusy: boolean): string {
+  const cx = 330
+  const cy = 812
+  const r = 78
+  const at = (v: number, radius: number): [number, number] => {
+    const a = Math.PI + (Math.PI * Math.min(v, SPEED_MAX)) / SPEED_MAX
+    return [cx + radius * Math.cos(a), cy + radius * Math.sin(a)]
+  }
+  const color = speed >= 20 ? '#ff4d6d' : speed >= 10 ? p.accent : p.second
+  const ticks: string[] = []
+  for (let v = 0; v <= SPEED_MAX; v += 5) {
+    const [x1, y1] = at(v, r - 4)
+    const [x2, y2] = at(v, r - (v % 10 === 0 ? 16 : 10))
+    ticks.push(`<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${p.text[1]}" stroke-width="${v % 10 === 0 ? 2.5 : 1.5}"/>`)
+    if (v % 10 === 0) {
+      const [tx, ty] = at(v, r - 30)
+      ticks.push(`<text x="${tx.toFixed(1)}" y="${(ty + 4).toFixed(1)}" text-anchor="middle" font-family="monospace" font-size="12" fill="${p.text[2]}">${v}</text>`)
+    }
+  }
+  const [ex, ey] = at(speed, r)
+  const [nx, ny] = at(speed, r - 12)
+  const valueArc = speed <= 0 ? '' : `<path d="M${cx - r} ${cy} A${r} ${r} 0 0 1 ${ex.toFixed(1)} ${ey.toFixed(1)}" fill="none" stroke="${color}" stroke-width="7" stroke-linecap="round"/>`
+  return `<g opacity="${isBusy ? 1 : 0.6}">
+<path d="M${cx - r - 14} ${cy + 26} L${cx - r - 14} ${cy} A${r + 14} ${r + 14} 0 0 1 ${cx + r + 14} ${cy} L${cx + r + 14} ${cy + 26} Z" fill="#07040e" opacity="0.82" stroke="${p.third}" stroke-width="1.5"/>
+<path d="M${cx - r} ${cy} A${r} ${r} 0 0 1 ${cx + r} ${cy}" fill="none" stroke="${p.surfaces[3]}" stroke-width="7" stroke-linecap="round"/>
+${valueArc}
+${ticks.join('')}
+<line x1="${cx}" y1="${cy}" x2="${nx.toFixed(1)}" y2="${ny.toFixed(1)}" stroke="${color}" stroke-width="3.5" stroke-linecap="round"/>
+<circle cx="${cx}" cy="${cy}" r="7" fill="${color}"/>
+<text x="${cx}" y="${cy + 21}" text-anchor="middle" font-family="monospace" font-weight="700" font-size="17" fill="${color}">${speed}<tspan font-size="10" font-weight="400" fill="${p.text[2]}"> TOOLS/MIN</tspan></text>
+</g>`
+}
+
+// The skyline: buildings along the horizon, low where the sun sets. Their windows light
+// one by one, in a fixed scattered order, as Claude edits files.
+type Skyline = { buildings: string; windows: { x: number; y: number }[] }
+let SKYLINE: Skyline | undefined
+function skyline(): Skyline {
+  if (SKYLINE !== undefined) {
+    return SKYLINE
+  }
+  const rand = seeded(41)
+  const parts: string[] = []
+  const windows: { x: number; y: number }[] = []
+  let x = 150
+  while (x < 1430) {
+    const w = 44 + Math.round(rand() * 40)
+    const isCenter = x + w > 650 && x < 950
+    const h = isCenter ? 26 + Math.round(rand() * 22) : 50 + Math.round(rand() * 85)
+    const top = HORIZON - h
+    parts.push(`<rect x="${x}" y="${top}" width="${w}" height="${h}" fill="#0a0614"/>`)
+    if (!isCenter && rand() < 0.35) {
+      parts.push(`<rect x="${x + Math.round(w / 2) - 1}" y="${top - 16}" width="2" height="16" fill="#0a0614"/>`)
+    }
+    for (let wy = top + 8; wy + 8 <= HORIZON - 6; wy += 15) {
+      for (let wx = x + 7; wx + 7 <= x + w - 6; wx += 13) {
+        windows.push({ x: wx, y: wy })
+      }
+    }
+    x += w + 8 + Math.round(rand() * 16)
+  }
+  // Shuffle the windows into the order they light in.
+  for (let i = windows.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1))
+    const a = windows[i]
+    const b = windows[j]
+    if (a !== undefined && b !== undefined) {
+      windows[i] = b
+      windows[j] = a
+    }
+  }
+  SKYLINE = { buildings: parts.join(''), windows }
+  return SKYLINE
+}
+
+function skylineSvg(p: Palette, lit: number): string {
+  const sky = skyline()
+  const shown = sky.windows
+    .map((w, i) => (i < lit ? `<rect x="${w.x}" y="${w.y}" width="7" height="8" fill="${i % 3 === 0 ? p.accent : i % 3 === 1 ? p.second : p.third}"/>` : `<rect x="${w.x}" y="${w.y}" width="7" height="8" fill="${p.surfaces[3]}" opacity="0.45"/>`))
+    .join('')
+  return `<g>${sky.buildings}<g stroke="none">${shown}</g><line x1="150" y1="${HORIZON - 0.5}" x2="1450" y2="${HORIZON - 0.5}" stroke="${p.third}" stroke-opacity="0.5"/></g>`
+}
+
+// The seasonal sky, over everything else.
+function seasonSvg(p: Palette, season: Season | null, t: number): { css: string; svg: string } {
+  if (season === null) {
+    return { css: '', svg: '' }
+  }
+  const rand = seeded(season.length * 97 + 13)
+  const items: string[] = []
+  if (season === 'snow' || season === 'petals' || season === 'hearts') {
+    const count = season === 'snow' ? 46 : 26
+    for (let i = 0; i < count; i++) {
+      const x = Math.round(rand() * 1600)
+      const dur = season === 'snow' ? 14 + rand() * 10 : 18 + rand() * 10
+      const delay = phase(t, dur, rand() * dur)
+      const size = season === 'snow' ? 1.2 + rand() * 2.4 : 5 + rand() * 4
+      const shape =
+        season === 'snow'
+          ? `<circle r="${size.toFixed(1)}" fill="#f7f2ff" opacity="${(0.55 + rand() * 0.4).toFixed(2)}"/>`
+          : season === 'petals'
+            ? `<ellipse rx="${size.toFixed(1)}" ry="${(size / 2).toFixed(1)}" fill="#ffb3d9" opacity="0.85"/>`
+            : `<path d="M0 ${size * 0.9} C${-size * 1.6} ${-size * 0.2} ${-size * 0.6} ${-size * 1.3} 0 ${-size * 0.4} C${size * 0.6} ${-size * 1.3} ${size * 1.6} ${-size * 0.2} 0 ${size * 0.9} Z" fill="${p.accent}" opacity="0.8"/>`
+      items.push(`<g transform="translate(${x} 0)"><g class="${season === 'hearts' ? 'rise' : 'fall'}" style="animation-duration:${dur.toFixed(1)}s;animation-delay:${delay}">${shape}</g></g>`)
+    }
+    const css =
+      season === 'hearts'
+        ? `.rise { animation: rise linear infinite; will-change: transform; } @keyframes rise { from { transform: translate(0px, 930px); } 50% { transform: translate(18px, 460px); } to { transform: translate(-6px, -30px); } }`
+        : `.fall { animation: fall linear infinite; will-change: transform; } @keyframes fall { from { transform: translate(0px, -30px) rotate(0deg); } 50% { transform: translate(${season === 'snow' ? 22 : 60}px, 440px) rotate(180deg); } to { transform: translate(${season === 'snow' ? -10 : 20}px, 930px) rotate(360deg); } }`
+    return { css, svg: `<g>${items.join('')}</g>` }
+  }
+  if (season === 'fireworks') {
+    const colors = [p.accent, p.second, p.third, '#ffd23f']
+    for (let b = 0; b < 5; b++) {
+      const x = 180 + Math.round(rand() * 1240)
+      const y = 90 + Math.round(rand() * 260)
+      const dur = 3.4 + rand() * 1.6
+      const color = colors[b % colors.length] ?? p.accent
+      const rays: string[] = []
+      for (let k = 0; k < 14; k++) {
+        const a = (k / 14) * Math.PI * 2
+        rays.push(`<line x1="${(Math.cos(a) * 14).toFixed(1)}" y1="${(Math.sin(a) * 14).toFixed(1)}" x2="${(Math.cos(a) * 70).toFixed(1)}" y2="${(Math.sin(a) * 70).toFixed(1)}"/>`)
+        rays.push(`<circle cx="${(Math.cos(a) * 78).toFixed(1)}" cy="${(Math.sin(a) * 78).toFixed(1)}" r="2.6"/>`)
+      }
+      items.push(`<g transform="translate(${x} ${y})"><g class="burst" style="animation-duration:${dur.toFixed(1)}s;animation-delay:${phase(t, dur, rand() * dur)}" stroke="${color}" fill="${color}" stroke-width="2.2" stroke-linecap="round">${rays.join('')}</g></g>`)
+    }
+    return {
+      css: `.burst { animation: burst ease-out infinite; will-change: transform, opacity; transform: scale(0.1); opacity: 0; } @keyframes burst { 0% { transform: scale(0.1); opacity: 0; } 8% { opacity: 1; } 55% { transform: scale(1); opacity: 0.9; } 100% { transform: scale(1.15); opacity: 0; } }`,
+      svg: `<g>${items.join('')}</g>`,
+    }
+  }
+  // spooky: a pumpkin-orange ring on the sun and bats gliding across the sky.
+  for (let i = 0; i < 7; i++) {
+    const y = 80 + Math.round(rand() * 300)
+    const dur = 22 + rand() * 14
+    const s = 0.7 + rand() * 0.7
+    items.push(`<g transform="translate(0 ${y}) scale(${s.toFixed(2)})"><g class="bat" style="animation-duration:${dur.toFixed(1)}s;animation-delay:${phase(t, dur, rand() * dur)}"><path d="M0 0 C-6 -8 -14 -10 -24 -4 C-18 -2 -16 2 -14 6 C-10 2 -6 2 -4 4 L0 -2 L4 4 C6 2 10 2 14 6 C16 2 18 -2 24 -4 C14 -10 6 -8 0 0 Z" fill="#05030a" stroke="#ff8c1a" stroke-width="0.8"/></g></g>`)
+  }
+  return {
+    css: `.bat { animation: glide linear infinite; will-change: transform; } @keyframes glide { from { transform: translate(-60px, 0px); } 50% { transform: translate(800px, -30px); } to { transform: translate(1700px, 10px); } }`,
+    svg: `<circle cx="800" cy="460" r="214" fill="none" stroke="#ff8c1a" stroke-width="5" opacity="0.7"/><g>${items.join('')}</g>`,
+  }
+}
+
+function buildScene(p: Palette, isBusy: boolean, extra: SceneExtras): string {
   const stars: string[] = []
   // A fixed scatter, so the sky is the same every time.
   let seed = 7
@@ -136,7 +333,7 @@ function buildScene(p: Palette, isBusy: boolean): string {
     const r = (0.6 + rand() * 1.4).toFixed(1)
     const delay = (rand() * 6).toFixed(1)
     const cls = i % 3 === 0 ? 'star tw' : 'star'
-    stars.push(`<circle class="${cls}" style="animation-delay:-${delay}s" cx="${x}" cy="${y}" r="${r}"/>`)
+    stars.push(`<circle class="${cls}" style="animation-delay:${phase(extra.t, 7, Number(delay))}" cx="${x}" cy="${y}" r="${r}"/>`)
   }
 
   // Vertical grid lines fanning out from the vanishing point.
@@ -153,7 +350,7 @@ function buildScene(p: Palette, isBusy: boolean): string {
   const count = 12
   const period = 6
   for (let i = 0; i < count; i++) {
-    rolling.push(`<line class="roll" style="animation-delay:-${((i * period) / count).toFixed(2)}s" x1="0" y1="${HORIZON}" x2="1600" y2="${HORIZON}"/>`)
+    rolling.push(`<line class="roll" style="animation-delay:${phase(extra.t, period, (i * period) / count)}" x1="0" y1="${HORIZON}" x2="1600" y2="${HORIZON}"/>`)
     const t = (i + 1) / count
     const y = Math.round(HORIZON + (900 - HORIZON) * t * t)
     still.push(`<line x1="0" y1="${y}" x2="1600" y2="${y}"/>`)
@@ -197,7 +394,7 @@ function buildScene(p: Palette, isBusy: boolean): string {
 @keyframes roll { 0% { transform: translateY(0px); opacity: 0; } 15% { opacity: 0.9; } 100% { transform: translateY(300px); opacity: 0.9; } }
 .still { opacity: 0.8; animation: hide 0.5s forwards; }
 @keyframes hide { to { opacity: 0; } }
-.car { will-change: transform; animation: sway 8s cubic-bezier(0.45, 0, 0.55, 1) infinite; }
+.car { will-change: transform; animation: sway 8s cubic-bezier(0.45, 0, 0.55, 1) ${phase(extra.t, 8)} infinite; }
 @keyframes sway { 0%, 100% { transform: translate3d(-10px, 0, 0); } 50% { transform: translate3d(10px, 0, 0); } }
 .tail { opacity: 1; }
 .tailglow { opacity: 0.9; }
@@ -206,8 +403,9 @@ function buildScene(p: Palette, isBusy: boolean): string {
     : `.still { opacity: 0.8; }
 .tail { opacity: 0.45; }
 .tailglow { opacity: 0.25; }
-.sunglow { animation: breathe 10s ease-in-out infinite; transform-origin: 800px 500px; }`
+.sunglow { animation: breathe 10s ease-in-out ${phase(extra.t, 10)} infinite; transform-origin: 800px 500px; }`
 
+  const season = seasonSvg(p, extra.season, extra.t)
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice">
 <defs>
 <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
@@ -246,6 +444,7 @@ ${stripes.join('')}
 .grid line { stroke: ${p.grid}; stroke-width: 1.6; }
 .fan line { stroke: ${p.grid}; stroke-opacity: 0.55; stroke-width: 1.4; }
 ${motion}
+${season.css}
 </style>
 <rect width="1600" height="900" fill="url(#sky)"/>
 <g>${stars.join('')}</g>
@@ -253,28 +452,28 @@ ${motion}
 <circle cx="800" cy="460" r="200" fill="url(#sun)" mask="url(#cut)"/>
 <path d="M0 ${HORIZON} L120 540 L230 575 L360 500 L470 560 L560 530 L640 ${HORIZON} Z" fill="${p.mountain}" stroke="${p.peaks[0]}" stroke-width="2" stroke-linejoin="round"/>
 <path d="M960 ${HORIZON} L1050 520 L1150 565 L1260 490 L1380 555 L1480 515 L1600 560 L1600 ${HORIZON} Z" fill="${p.mountain}" stroke="${p.peaks[1]}" stroke-width="2" stroke-linejoin="round"/>
+${skylineSvg(p, extra.lit)}
 <rect y="${HORIZON}" width="1600" height="${900 - HORIZON}" fill="url(#floor)"/>
 <g class="grid fan">${fan.join('')}</g>
 <g class="grid still">${still.join('')}</g>
 ${isBusy ? `<g class="grid">${rolling.join('')}</g>` : ''}
 <line x1="0" y1="${HORIZON}" x2="1600" y2="${HORIZON}" stroke="${p.horizon}" stroke-width="2.5"/>
+${speedometer(p, extra.speed, isBusy)}
 ${car}
+${season.svg}
 </svg>`
 }
 
-// Scenes are built once per palette and state.
-const SCENES = new Map<string, string>()
-function sceneFor(p: Palette, isBusy: boolean): string {
-  const key = `${p.id}:${isBusy}`
-  let scene = SCENES.get(key)
-  if (scene === undefined) {
-    scene = buildScene(p, isBusy)
-    SCENES.set(key, scene)
-  }
-  return scene
+// The scene for this moment: cheap to build, and built again only when what it shows changes.
+function sceneFor(p: Palette, isBusy: boolean, x: SceneExtras): string {
+  return buildScene(p, isBusy, x)
 }
 
 // Session state, kept across reloads of the mod.
+const callTimes = atom({ plugin: 'synthwave-night', key: 'callTimes' } as const, [] as number[], { shape: 'calls-1' })
+const litWindows = atom({ plugin: 'synthwave-night', key: 'litWindows' } as const, 0)
+const seasonMode = atom({ plugin: 'synthwave-night', key: 'seasonMode' } as const, 'auto')
+const SEASON_STORE = 'season'
 const startedAt = atom({ plugin: 'synthwave-night', key: 'startedAt' } as const, null)
 const now = atom({ plugin: 'synthwave-night', key: 'now' } as const, 0)
 const tools = atom({ plugin: 'synthwave-night', key: 'tools' } as const, 0)
@@ -359,6 +558,49 @@ function baseName(path: string): string {
 
 function formatSeconds(s: number): string {
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`
+}
+
+// The speedometer's reading is how many tool calls the last minute holds. A call adds
+// one; the clock's tick drops those older than a minute, writing only when some go.
+async function measureSpeed($: EngineInterface, isCall: boolean): Promise<void> {
+  const t = await $.clock.now()
+  if (!isCall) {
+    const list = await read($, callTimes)
+    if (list.every(at => t - at < 60000)) {
+      return
+    }
+  }
+  await update($, callTimes, list => [...list.filter(at => t - at < 60000), ...(isCall ? [t] : [])].slice(-200))
+}
+
+// Lights a skyline window for each file edited, written only when the count changes.
+async function countLit($: EngineInterface): Promise<void> {
+  const n = (await read($, stats)).files.length
+  if ((await read($, litWindows)) !== n) {
+    await update($, litWindows, () => n)
+  }
+}
+
+// The band's mood: cool cyan at a turn's start, through violet and pink, to hot red after ten minutes.
+const MOOD: [number, string][] = [
+  [0, '#2de2e6'],
+  [30, '#7aa2ff'],
+  [60, '#b967ff'],
+  [120, '#ff3ea5'],
+  [300, '#ff8c1a'],
+  [600, '#ff2a4d'],
+]
+function moodColor(seconds: number): string {
+  const hex = (c: string, i: number) => parseInt(c.slice(1 + i * 2, 3 + i * 2), 16)
+  for (let k = 1; k < MOOD.length; k++) {
+    const [s1, c1] = MOOD[k] ?? [0, '#2de2e6']
+    const [s0, c0] = MOOD[k - 1] ?? [0, '#2de2e6']
+    if (seconds <= s1) {
+      const f = (seconds - s0) / (s1 - s0)
+      return `#${[0, 1, 2].map(i => Math.round(hex(c0, i) + (hex(c1, i) - hex(c0, i)) * f).toString(16).padStart(2, '0')).join('')}`
+    }
+  }
+  return MOOD[MOOD.length - 1]?.[1] ?? '#ff2a4d'
 }
 
 // Horizontal neon bars: one per tool type.
@@ -1091,7 +1333,12 @@ export const register: Register = on => {
     $.clock.every(10000, async () => {
       const t = await $.clock.now()
       await update($, now, () => t)
+      if (await read($, isWorking)) {
+        await measureSpeed($, false)
+      }
     })
+    const keptSeason = await $.store.get(SEASON_STORE).catch(() => undefined)
+    await update($, seasonMode, () => (typeof keptSeason === 'string' ? keptSeason : 'auto'))
 
     await $.command.register({
       name: 'synthwave-stats',
@@ -1101,6 +1348,11 @@ export const register: Register = on => {
       name: 'synthwave-palette',
       description: 'Switch the Synthwave palette: night, miami, outrun or cyber',
       argumentHint: '[night|miami|outrun|cyber]',
+    })
+    await $.command.register({
+      name: 'synthwave-season',
+      description: 'Set the seasonal sky: auto follows the calendar, or hold one, or turn it off',
+      argumentHint: '[auto|snow|fireworks|spooky|hearts|petals|off]',
     })
 
     refreshSnapshot($).catch(error => $.ui.log(`snapshot: ${String(error)}`))
@@ -1172,6 +1424,23 @@ export const register: Register = on => {
     return { text: `Palette set to ${chosen.label}. It stays for new sessions too.` }
   })
 
+  on('command.run', { command: 'synthwave-season' }, async ($, e) => {
+    const wanted = e.args.trim().toLowerCase()
+    const mode = await read($, seasonMode)
+    const today = seasonOn(new Date(await $.clock.now()))
+    const todaySky = today === null ? 'an ordinary sky' : today
+    if (wanted === '') {
+      return { text: `Seasonal sky: ${mode}. The calendar calls for ${todaySky} today.\nChoose with /synthwave-season auto, off, or one of ${SEASONS.join(', ')}.` }
+    }
+    if (wanted !== 'auto' && wanted !== 'off' && !(SEASONS as string[]).includes(wanted)) {
+      return { text: `No season "${wanted}". Choose auto, off, or one of ${SEASONS.join(', ')}.` }
+    }
+    await update($, seasonMode, () => wanted)
+    await $.store.set(SEASON_STORE, wanted).catch(() => undefined)
+    const said = wanted === 'auto' ? `following the calendar (${todaySky} today)` : wanted === 'off' ? 'off' : `held at ${wanted}`
+    return { text: `Seasonal sky ${said}. It stays for new sessions too.` }
+  })
+
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
       await update($, isWorking, () => true)
@@ -1191,6 +1460,7 @@ export const register: Register = on => {
         const seconds = Math.max(0, Math.round((t - began) / 1000))
         await update($, stats, s => ({ ...s, turns: [...s.turns, seconds].slice(-30) }))
         await update($, turnStartedAt, () => null)
+        await update($, callTimes, () => [])
       }
       await refreshSnapshot($).catch(error => $.ui.log(`snapshot: ${String(error)}`))
       refreshGit($).catch(error => $.ui.log(`git: ${String(error)}`))
@@ -1203,7 +1473,10 @@ export const register: Register = on => {
     update($, tools, n => n + 1).catch(() => undefined)
     const label = tagFor(e.tool)?.label ?? 'OTHER'
     const path = label === 'EDIT' && 'file_path' in e && typeof e.file_path === 'string' ? e.file_path : undefined
-    update($, stats, s => recordCall(s, label, path)).catch(() => undefined)
+    update($, stats, s => recordCall(s, label, path))
+      .then(() => (path === undefined ? undefined : countLit($)))
+      .catch(() => undefined)
+    measureSpeed($, true).catch(() => undefined)
     return next(e)
   })
 
@@ -1898,9 +2171,14 @@ export const register: Register = on => {
     const { Svg } = $.ui.resolve(e)
     const busy = await read($, isWorking)
     const pal = paletteFor(await read($, palette))
+    const reading = (await read($, callTimes)).length
+    const lit = await read($, litWindows)
+    const mode = await read($, seasonMode)
+    const ms = await $.clock.now()
+    const season = mode === 'off' ? null : mode === 'auto' ? seasonOn(new Date(ms)) : (SEASONS as string[]).includes(mode) ? (mode as Season) : null
     return (
       <Svg
-        source={sceneFor(pal, busy)}
+        source={sceneFor(pal, busy, { speed: busy ? reading : 0, lit, season, t: ms / 1000 })}
         alt={busy ? 'A synthwave sunset: a neon car drives over a rolling grid' : 'A synthwave sunset: a neon car parked on the grid below a striped sun'}
         isInteractive
       />
@@ -1919,6 +2197,10 @@ export const register: Register = on => {
     const working = e.props.isWorking
     const pal = paletteFor(await read($, palette))
     const git = await read($, gitInfo)
+    const began = await read($, turnStartedAt)
+    const turnSeconds = working && began !== null ? Math.max(0, Math.round((tick - began) / 1000)) : 0
+    const mood = working ? moodColor(turnSeconds) : undefined
+    const isGraphicBand = e.surface === 'desktop' || e.surface === 'mobile'
     const elapsed = start === null ? '0m' : formatElapsed(tick - start)
     let eq
     if (e.surface === 'desktop' || e.surface === 'mobile') {
@@ -1929,7 +2211,15 @@ export const register: Register = on => {
     }
 
     return (
-      <Box flexDirection="row" alignItems="center" gap={2}>
+      <Box
+        flexDirection="row"
+        alignItems="center"
+        gap={2}
+        borderStyle={isGraphicBand ? 'round' : undefined}
+        borderColor={isGraphicBand ? (mood ?? pal.surfaces[3]) : undefined}
+        paddingLeft={isGraphicBand ? 1 : 0}
+        paddingRight={isGraphicBand ? 1 : 0}
+      >
         {eq}
         <Text color={pal.accent} bold>
           SYNTHWAVE
@@ -1938,7 +2228,7 @@ export const register: Register = on => {
         <Text color={pal.third}>
           ⚡ {count} {count === 1 ? 'tool' : 'tools'}
         </Text>
-        {working ? <Text color="#ffb347">● working</Text> : <Text dimColor>○ idle</Text>}
+        {working ? <Text color={mood}>{`● working${turnSeconds >= 10 ? ` ${formatSeconds(turnSeconds)}` : ''}`}</Text> : <Text dimColor>○ idle</Text>}
         {git !== null && git.state === 'repo' && git.repo !== '' && <Text color={pal.third}>{`◆ ${git.repo}`}</Text>}
         {git !== null && git.state === 'repo' && (git.worktree !== null || git.branch !== '') && (
           <Text color={pal.second}>

@@ -533,3 +533,104 @@ test('the files edited heading folds the list away and back', async ($, on) => {
   expect(await ui.find({ type: 'Text', text: /app\.ts/ })).toBeDefined()
   await ui.unmount()
 })
+
+const BACKDROP = {
+  plugin: 'synthwave-night',
+  component: 'Backdrop',
+  props: { scene: 'synthwave', plugin: 'synthwave-night', glass: { blur: 14, opacity: 0.5 } },
+  surface: 'desktop',
+} as never
+const DEC_11 = new Date(2026, 11, 11, 20, 0, 0).getTime()
+const JUN_11 = new Date(2026, 5, 11, 20, 0, 0).getTime()
+
+async function sceneSource($: { ui: { mount: (x: never) => Promise<{ find: (q: object) => Promise<{ props: Record<string, unknown> } | undefined>; unmount: () => Promise<void> }> } }): Promise<string> {
+  const ui = await $.ui.mount(BACKDROP)
+  const svg = await ui.find({ type: 'Svg' })
+  await ui.unmount()
+  return String(svg?.props.source ?? '')
+}
+
+test('the speedometer reads tool calls in the last minute while Claude works, and rests after', async ($, on) => {
+  let clock = JUN_11
+  on('clock.now', () => ({ value: clock }))
+  on('tool.call', () => ({ result: {} }))
+  on('turn.start', (_, e) => ({ turnId: (e as { turnId?: string }).turnId ?? 't1' }))
+  on('turn.complete', () => ({ text: 'done' }))
+  on('ui.log', () => ({ value: undefined }))
+  on('process.run', () => ({ value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository', isStdoutTruncated: false, isStderrTruncated: false } }))
+  await $.turn.start({ text: 'go', turnId: 't1' } as never)
+  for (let i = 0; i < 4; i++) {
+    await $.tool.call({ tool: 'Bash', command: 'ls' })
+  }
+  expect(await sceneSource($)).toContain('>4<tspan')
+  clock += 61000
+  await $.tool.call({ tool: 'Bash', command: 'ls' })
+  expect(await sceneSource($)).toContain('>1<tspan')
+  await $.turn.complete({ answer: 'done', durationMs: 1000, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  expect(await sceneSource($)).toContain('>0<tspan')
+})
+
+test('the skyline lights a window for each file edited', async ($, on) => {
+  on('clock.now', () => ({ value: JUN_11 }))
+  on('tool.call', () => ({ result: {} }))
+  const lit = (src: string) => (src.match(/width="7" height="8" fill="#(?!2a1d40)[0-9a-f]{6}"\/>/g) ?? []).length
+  const before = lit(await sceneSource($))
+  await $.tool.call({ tool: 'Edit', file_path: '/a.ts', old_string: 'a', new_string: 'b' } as never)
+  await $.tool.call({ tool: 'Edit', file_path: '/b.ts', old_string: 'a', new_string: 'b' } as never)
+  await $.tool.call({ tool: 'Edit', file_path: '/a.ts', old_string: 'b', new_string: 'c' } as never)
+  const src = await sceneSource($)
+  expect(lit(src) - before).toBe(2)
+})
+
+test('the seasonal sky follows the calendar and the season command', async ($, on) => {
+  let clock = DEC_11
+  on('clock.now', () => ({ value: clock }))
+  on('store.set', () => ({ value: undefined }))
+  expect(await sceneSource($)).toContain('class="fall"')
+  clock = JUN_11
+  expect(await sceneSource($)).not.toContain('class="fall"')
+  const run = (args: string) => $.command.run({ command: 'synthwave-season', args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+  expect((await run('fireworks')).text).toBe('Seasonal sky held at fireworks. It stays for new sessions too.')
+  expect(await sceneSource($)).toContain('class="burst"')
+  expect((await run('off')).text).toBe('Seasonal sky off. It stays for new sessions too.')
+  expect(await sceneSource($)).not.toMatch(/class="(fall|burst|bat|rise)"/)
+  expect((await run('rain')).text).toBe('No season "rain". Choose auto, off, or one of snow, fireworks, spooky, hearts, petals.')
+  clock = DEC_11
+  expect((await run('auto')).text).toBe('Seasonal sky following the calendar (snow today). It stays for new sessions too.')
+})
+
+test('a redrawn scene carries its animations on from where the clock puts them', async ($, on) => {
+  let clock = JUN_11
+  on('clock.now', () => ({ value: clock }))
+  on('turn.start', (_, e) => ({ turnId: (e as { turnId?: string }).turnId ?? 't1' }))
+  await $.turn.start({ text: 'go', turnId: 't1' } as never)
+  const first = await sceneSource($)
+  clock += 2500
+  const second = await sceneSource($)
+  const sway = (src: string) => Number(/sway 8s cubic-bezier\([^)]*\) -([\d.]+)s/.exec(src)?.[1])
+  expect(Math.abs(sway(second) - sway(first) - 2.5) < 0.001).toBe(true)
+})
+
+test('the band glows cool at a turn start and hot after a long turn', async ($, on) => {
+  let clock = JUN_11
+  on('clock.now', () => ({ value: clock }))
+  on('clock.every', () => ({ value: undefined }))
+  on('turn.start', (_, e) => ({ turnId: (e as { turnId?: string }).turnId ?? 't1' }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('command.register', () => ({ value: { command: 'x' } }))
+  on('theme.set', () => ({ value: { isDrawn: true, requestId: 'theme' } }))
+  on('ui.log', () => ({ value: undefined }))
+  on('process.run', () => ({ value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository', isStdoutTruncated: false, isStderrTruncated: false } }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'go', turnId: 't1' } as never)
+  const BAND = { plugin: 'synthwave-night', component: 'AbovePrompt', props: { isWorking: true, hasSurvey: false }, surface: 'desktop' } as never
+  let ui = await $.ui.mount(BAND)
+  expect((await ui.find({ type: 'Box' }))?.props.borderColor).toBe('#2de2e6')
+  await ui.unmount()
+  clock += 700000
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  ui = await $.ui.mount(BAND)
+  expect((await ui.find({ type: 'Box' }))?.props.borderColor).toBe('#ff2a4d')
+  expect((await ui.find({ type: 'Text', text: /working/ }))?.text).toBe('● working 11m 40s')
+  await ui.unmount()
+})
