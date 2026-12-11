@@ -14,6 +14,37 @@ export type SessionStats = {
   turns: number[]
 }
 
+/** One row of the context breakdown. */
+export type ContextRow = { id: string; name: string; tokens: number; isDeferred: boolean }
+
+/** The pane's context and usage figures, refreshed after each turn. */
+export type SessionSnapshot = {
+  tokens: number | null
+  window: number
+  percent: number | null
+  autoCompactAt: number | null
+  rows: ContextRow[]
+  memoryFiles: number
+  skills: number
+  mcpTools: number
+  agents: number
+  costUsd: number | null
+  rateLimits: { kind: string; percentUsed: number; resetsAt: string | null }[]
+}
+
+/** A task running in the background: a shell, a subagent, a monitor or a workflow. */
+export type BackgroundTask = {
+  id: string
+  /** shell, subagent, monitor, workflow, or another type the engine names. */
+  type: string
+  status: string
+  description: string
+  /** The command line, for a shell. */
+  command: string | null
+  /** When the mod first saw it, ms since the epoch; null if unknown. */
+  since: number | null
+}
+
 declare module 'claude-code' {
   interface PluginState {
     'synthwave-night': {
@@ -29,6 +60,18 @@ declare module 'claude-code' {
       turnStartedAt: number | null
       /** The stats pane's numbers. */
       stats: Shaped<SessionStats>
+      /** Context and usage, as of the last refresh. */
+      snapshot: Shaped<SessionSnapshot | null>
+      /** Background shells, monitors and workflows, as last seen. */
+      background: Shaped<BackgroundTask[]>
+      /** Subagents still running, from the agent list. */
+      agents: Shaped<BackgroundTask[]>
+      /** The background task the pane has opened, by id; null when none is. */
+      openTask: string | null
+      /** The connector group the pane has opened (connected, pending, needs-auth, failed, disabled); null when none is. */
+      openConnectors: string | null
+      /** Connector logos by site key: a PNG as base64, or null where none was found. */
+      logos: Shaped<Record<string, string | null>>
     }
   }
 }

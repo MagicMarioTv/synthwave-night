@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
-import type { Register, ThemeSetArgs } from 'claude-code'
+import type { EngineInterface, Register, ThemeSetArgs, ToolCallResult } from 'claude-code'
 
-import type { SessionStats, Tag } from '../types'
+import type { BackgroundTask, ContextRow, SessionSnapshot, SessionStats, Tag } from '../types'
 
 import { makeColors } from './make-colors.js'
 
@@ -184,7 +184,7 @@ function tagFor(tool: string): Tag | undefined {
 
 // The stats pane.
 const PANE = 'synthwave-stats'
-const PANE_TITLE = 'Synthwave stats'
+const PANE_TITLE = 'Synthwave session'
 const TAG_ORDER: readonly Tag[] = [
   { label: 'EDIT', color: '#ff3ea5' },
   { label: 'SHELL', color: '#2de2e6' },
@@ -255,6 +255,408 @@ function textBar(n: number, max: number, width: number): string {
   return '█'.repeat(filled)
 }
 
+// Environment, context and usage, like the app's own session panel.
+const snapshot = atom({ plugin: 'synthwave-night', key: 'snapshot' } as const, null, { shape: 'snapshot-2' })
+
+// Neon colors for the context categories.
+const ROW_COLORS: Record<string, string> = {
+  messages: '#2de2e6',
+  mcp_tools: '#ff3ea5',
+  system_tools: '#3cf2a0',
+  system_prompt: '#ffb347',
+  skills: '#b967ff',
+  mcp_instructions: '#ff7ad1',
+  custom_agents: '#7aa2ff',
+  memory_files: '#f7eeff',
+  autocompact_buffer: '#6b5a8c',
+  compact_buffer: '#6b5a8c',
+  free_space: '#2a1d40',
+}
+const rowColor = (id: string) => ROW_COLORS[id] ?? '#ad98cc'
+
+function formatTokens(n: number): string {
+  if (n >= 1000000) {
+    return `${(n / 1000000).toFixed(1)}M`
+  }
+  if (n >= 1000) {
+    return `${(n / 1000).toFixed(1)}K`
+  }
+  return String(n)
+}
+
+function percentOf(part: number, whole: number): string {
+  return whole <= 0 ? '0%' : `${((part / whole) * 100).toFixed(1)}%`
+}
+
+async function refreshSnapshot($: EngineInterface): Promise<void> {
+  const usage = await $.session.usage({ breakdown: 'summary' })
+  const b = usage.context.breakdown
+  const tokens = usage.context.tokens ?? b?.totalTokens ?? null
+  const snap: SessionSnapshot = {
+    tokens,
+    window: usage.context.window,
+    percent: tokens === null ? null : Math.round((tokens / Math.max(1, usage.context.window)) * 100),
+    autoCompactAt: b?.isAutoCompactEnabled === true ? (b.autoCompactThreshold ?? null) : null,
+    rows: (b?.categories ?? []).map(c => ({ id: c.id ?? c.name, name: c.name, tokens: c.tokens, isDeferred: c.isDeferred })),
+    memoryFiles: b?.memoryFiles.length ?? 0,
+    skills: b?.skills?.totalSkills ?? 0,
+    mcpTools: b?.mcpTools.length ?? 0,
+    agents: b?.agents.length ?? 0,
+    costUsd: usage.cost?.usd ?? null,
+    rateLimits: usage.rateLimits.map(r => ({ kind: r.kind, percentUsed: r.percentUsed, resetsAt: r.resetsAt ?? null })),
+  }
+  await update($, snapshot, () => snap)
+}
+
+// One stacked bar of the context window, free space as the track.
+function contextBar(rows: ContextRow[], window: number): string {
+  const width = 280
+  let x = 0
+  const segments = rows
+    .filter(r => !r.isDeferred && r.id !== 'free_space' && r.tokens > 0)
+    .map(r => {
+      const w = Math.max(1, (r.tokens / Math.max(1, window)) * width)
+      const rect = `<rect x="${x.toFixed(1)}" y="0" width="${w.toFixed(1)}" height="10" fill="${rowColor(r.id)}"/>`
+      x += w + 1
+      return rect
+    })
+    .join('')
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} 10" width="${width}" height="10"><rect width="${width}" height="10" rx="3" fill="#2a1d40"/>${segments}</svg>`
+}
+
+function rateLabel(kind: string): string {
+  return kind.replace(/_/g, ' ')
+}
+
+// Background work: shells, monitors and workflows the mod has seen, and running subagents.
+const background = atom({ plugin: 'synthwave-night', key: 'background' } as const, [], { shape: 'bg-1' })
+const agents = atom({ plugin: 'synthwave-night', key: 'agents' } as const, [], { shape: 'agents-1' })
+
+const BG_LOOK: Record<string, { icon: string; color: string }> = {
+  shell: { icon: '⌁', color: '#2de2e6' },
+  subagent: { icon: '◈', color: '#3cf2a0' },
+  monitor: { icon: '◉', color: '#ffb347' },
+  workflow: { icon: '⟳', color: '#b967ff' },
+}
+const bgLook = (type: string) => BG_LOOK[type] ?? { icon: '◇', color: '#ad98cc' }
+
+async function refreshAgents($: EngineInterface): Promise<void> {
+  const list = await $.agent.list()
+  const running: BackgroundTask[] = list
+    .filter(a => a.taskStatus === 'running' || a.taskStatus === 'pending')
+    .map(a => ({
+      id: a.id,
+      type: 'subagent',
+      status: a.taskStatus,
+      description: a.description || a.label || a.type,
+      command: null,
+      since: a.startTime,
+    }))
+  await update($, agents, () => running)
+}
+
+// A shell sent to the background (run_in_background, or Ctrl+B) joins the list.
+async function trackShell($: EngineInterface, command: string, description: string | undefined, ran: ToolCallResult): Promise<void> {
+  const result = ran.result as { backgroundTaskId?: unknown } | undefined
+  if (result === undefined || typeof result.backgroundTaskId !== 'string') {
+    return
+  }
+  const id = result.backgroundTaskId
+  const since = await $.clock.now().catch(() => null)
+  const task: BackgroundTask = { id, type: 'shell', status: 'running', description: description ?? '', command, since }
+  await update($, background, list => [task, ...list.filter(t => t.id !== id)])
+}
+
+// Which background task and connector group the pane has opened.
+const openTask = atom({ plugin: 'synthwave-night', key: 'openTask' } as const, null)
+const openConnectors = atom({ plugin: 'synthwave-night', key: 'openConnectors' } as const, null)
+
+function formatDuration(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000))
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const sec = total % 60
+  if (h > 0) {
+    return `${h}h ${m}m ${sec}s`
+  }
+  return m > 0 ? `${m}m ${sec}s` : `${sec}s`
+}
+
+const CONNECTOR_GROUPS = [
+  { state: 'connected', icon: '●', color: '#3cf2a0', word: 'connected', title: 'Connected', badge: 'Connected' },
+  { state: 'pending', icon: '◌', color: '#ffb347', word: 'connecting', title: 'Connecting', badge: 'Connecting' },
+  { state: 'needs-auth', icon: '▲', color: '#ffb347', word: 'to reconnect', title: 'To reconnect', badge: 'Sign-in expired' },
+  { state: 'failed', icon: '✕', color: '#ff4d6d', word: 'failed', title: 'Failed', badge: 'Failed' },
+  { state: 'disabled', icon: '○', color: '#ad98cc', word: 'disabled', title: 'Disabled', badge: 'Disabled' },
+  { state: 'copy', icon: '◇', color: '#ad98cc', word: 'plugin copies, already connected', title: 'Plugin copies', badge: 'Already connected' },
+] as const
+
+type ServerRow = { name: string; scope: string; state: string }
+
+// A plugin's own server for a service that is already connected under the same name
+// (plugin:productivity:slack beside the claude.ai Slack connector): nothing to fix.
+function isPluginCopy(v: ServerRow, all: readonly ServerRow[]): boolean {
+  if (v.state === 'connected' || !v.name.startsWith('plugin:')) {
+    return false
+  }
+  const name = connectorName(v.name).toLowerCase()
+  return all.some(o => o !== v && o.state === 'connected' && connectorName(o.name).toLowerCase() === name)
+}
+
+function groupOf(v: ServerRow, all: readonly ServerRow[]): string {
+  return isPluginCopy(v, all) ? 'copy' : v.state
+}
+
+// How a connector is named and described in the popup.
+function connectorName(name: string): string {
+  const bare = name.replace(/^plugin:[^:]+:/, '').replace(/^claude\.ai /, '')
+  return bare.length === 0 ? name : bare.charAt(0).toUpperCase() + bare.slice(1)
+}
+
+function connectorKind(scope: string, name: string): string {
+  const plugin = /^plugin:([^:]+):/.exec(name)?.[1]
+  if (plugin !== undefined) {
+    return `MCP server · from the ${plugin} plugin`
+  }
+  switch (scope) {
+    case 'claudeai':
+      return 'Connector · claude.ai'
+    case 'plugin':
+      return 'Connector · from a plugin'
+    case 'user':
+    case 'project':
+    case 'local':
+      return `Local MCP server · ${scope}`
+    case 'dynamic':
+      return 'Session MCP server'
+    case 'managed':
+    case 'enterprise':
+      return 'Managed MCP server'
+    default:
+      return `MCP server · ${scope}`
+  }
+}
+
+// Real connector logos, fetched once from each company's own site and kept across sessions.
+const logos = atom({ plugin: 'synthwave-night', key: 'logos' } as const, {}, { shape: 'logos-1' })
+const LOGO_STORE = 'logos-v1'
+const LOGO_RETRY_MS = 7 * 24 * 60 * 60 * 1000
+const LOGO_MAX_BYTES = 64 * 1024
+const LOGO_UA = { 'user-agent': 'Mozilla/5.0 (compatible; synthwave-night-logo-fetcher)' }
+type StoredLogo = { png: string | null; checkedAt: number }
+
+// Which site each connector's logo comes from: a domain, or g:<product> for Google's own icons.
+// Checked in order, so the more specific names come first.
+const LOGO_SITES: readonly (readonly [string, string])[] = [
+  ['google drive', 'g:drive_2020q4'],
+  ['google calendar', 'g:calendar_2020q4'],
+  ['google docs', 'g:docs_2020q4'],
+  ['google sheets', 'g:sheets_2020q4'],
+  ['google slides', 'g:slides_2020q4'],
+  ['gmail', 'g:gmail_2020q4'],
+  ['claude', 'claude.ai'],
+  ['slack', 'slack.com'],
+  ['notion', 'www.notion.so'],
+  ['linear', 'linear.app'],
+  ['asana', 'asana.com'],
+  ['figma', 'www.figma.com'],
+  ['sentry', 'sentry.io'],
+  ['github', 'github.com'],
+  ['gitlab', 'gitlab.com'],
+  ['atlassian', 'www.atlassian.com'],
+  ['jira', 'www.atlassian.com'],
+  ['confluence', 'www.atlassian.com'],
+  ['clickup', 'clickup.com'],
+  ['monday', 'monday.com'],
+  ['hubspot', 'www.hubspot.com'],
+  ['canva', 'www.canva.com'],
+  ['intercom', 'www.intercom.com'],
+  ['datadog', 'www.datadoghq.com'],
+  ['pagerduty', 'www.pagerduty.com'],
+  ['ahrefs', 'ahrefs.com'],
+  ['amplitude', 'amplitude.com'],
+  ['klaviyo', 'www.klaviyo.com'],
+  ['similarweb', 'www.similarweb.com'],
+  ['supermetrics', 'supermetrics.com'],
+  ['paddle', 'www.paddle.com'],
+  ['spotify', 'www.spotify.com'],
+  ['granola', 'www.granola.ai'],
+  ['apify', 'apify.com'],
+  ['resend', 'resend.com'],
+  ['posthog', 'posthog.com'],
+  ['vidiq', 'vidiq.com'],
+  ['higgsfield', 'higgsfield.ai'],
+  ['wordpress', 'wordpress.com'],
+  ['stripe', 'stripe.com'],
+  ['vercel', 'vercel.com'],
+  ['cloudflare', 'www.cloudflare.com'],
+  ['zapier', 'zapier.com'],
+  ['airtable', 'www.airtable.com'],
+  ['dropbox', 'www.dropbox.com'],
+  ['supabase', 'supabase.com'],
+  ['netlify', 'www.netlify.com'],
+  ['shopify', 'www.shopify.com'],
+  ['zoom', 'zoom.us'],
+  ['miro', 'miro.com'],
+  ['webflow', 'webflow.com'],
+  ['twilio', 'www.twilio.com'],
+  ['salesforce', 'www.salesforce.com'],
+]
+
+function logoSite(display: string): string | undefined {
+  const name = display.toLowerCase()
+  return LOGO_SITES.find(([word]) => name.includes(word))?.[1]
+}
+
+// The icons a homepage declares, best first: apple-touch icons and large PNGs, never SVG or ICO.
+function iconCandidates(html: string, base: string): string[] {
+  const found: { url: string; score: number }[] = []
+  for (const match of html.matchAll(/<link\b[^>]*>/gi)) {
+    const tag = match[0]
+    const rel = (/rel\s*=\s*["']?([^"'>]+)/i.exec(tag)?.[1] ?? '').toLowerCase()
+    const href = /href\s*=\s*["']([^"']+)/i.exec(tag)?.[1]
+    if (href === undefined || !rel.includes('icon')) {
+      continue
+    }
+    const size = Number(/sizes\s*=\s*["']?(\d+)/i.exec(tag)?.[1] ?? '16')
+    const type = /type\s*=\s*["']([^"']+)/i.exec(tag)?.[1] ?? ''
+    let score = (rel.includes('apple-touch') ? 300 : 0) + Math.min(size, 256)
+    if (type.includes('svg') || /\.svg(\?|$)/i.test(href)) {
+      score -= 1000
+    }
+    if (/\.ico(\?|$)/i.test(href)) {
+      score -= 500
+    }
+    try {
+      found.push({ url: new URL(href.replace(/&amp;/g, '&'), base).href, score })
+    } catch {
+      // A malformed href: skip it.
+    }
+  }
+  found.push({ url: new URL('/apple-touch-icon.png', base).href, score: 1 })
+  return found.sort((a, b) => b.score - a.score).map(c => c.url)
+}
+
+// Reads a URL as bytes and answers its base64 if it is a PNG of a sensible size.
+async function fetchPng($: EngineInterface, url: string): Promise<string | null> {
+  const pieces: Uint8Array[] = []
+  let total = 0
+  const stream = $.http.stream(url, { headers: LOGO_UA, timeoutMs: 10000 }, { as: 'bytes' })
+  for await (const piece of stream) {
+    if (piece.base64 === undefined) {
+      return null
+    }
+    const bytes = Uint8Array.fromBase64(piece.base64)
+    total += bytes.length
+    if (total > LOGO_MAX_BYTES) {
+      return null
+    }
+    pieces.push(bytes)
+  }
+  const response = await stream.result
+  if (!response.ok) {
+    return null
+  }
+  const all = new Uint8Array(total)
+  let at = 0
+  for (const bytes of pieces) {
+    all.set(bytes, at)
+    at += bytes.length
+  }
+  const isPng = all[0] === 0x89 && all[1] === 0x50 && all[2] === 0x4e && all[3] === 0x47
+  return isPng ? all.toBase64() : null
+}
+
+async function findLogo($: EngineInterface, site: string): Promise<string | null> {
+  if (site.startsWith('g:')) {
+    return fetchPng($, `https://www.gstatic.com/images/branding/product/2x/${site.slice(2)}_48dp.png`)
+  }
+  const base = `https://${site}/`
+  const page = await $.http.fetch(base, { headers: LOGO_UA, timeoutMs: 10000 })
+  const urls = page.ok ? iconCandidates(page.text, base) : [new URL('/apple-touch-icon.png', base).href]
+  for (const url of urls.slice(0, 4)) {
+    const png = await fetchPng($, url).catch(() => null)
+    if (png !== null) {
+      return png
+    }
+  }
+  return null
+}
+
+// Loads what earlier sessions found, so known logos show at once.
+async function loadLogos($: EngineInterface): Promise<void> {
+  const kept = (await $.store.get(LOGO_STORE)) as Record<string, StoredLogo> | undefined
+  if (kept === undefined || kept === null || typeof kept !== 'object') {
+    return
+  }
+  const known: Record<string, string | null> = {}
+  for (const [site, entry] of Object.entries(kept)) {
+    known[site] = entry.png
+  }
+  await update($, logos, current => ({ ...known, ...current }))
+}
+
+// Fetches the logos a popup needs and has not got, four at a time, and keeps each result.
+async function fetchLogos($: EngineInterface, sites: string[]): Promise<void> {
+  const kept = ((await $.store.get(LOGO_STORE)) as Record<string, StoredLogo> | undefined) ?? {}
+  const time = await $.clock.now()
+  const due = [...new Set(sites)].filter(site => {
+    const entry = kept[site]
+    return entry === undefined || (entry.png === null && time - entry.checkedAt > LOGO_RETRY_MS)
+  })
+  const work = async (site: string) => {
+    const png = await findLogo($, site).catch(() => null)
+    kept[site] = { png, checkedAt: time }
+    await update($, logos, current => ({ ...current, [site]: png }))
+  }
+  for (let i = 0; i < due.length; i += 4) {
+    await Promise.all(due.slice(i, i + 4).map(work))
+  }
+  if (due.length > 0) {
+    await $.store.set(LOGO_STORE, kept)
+  }
+}
+
+// Where an expired connector signs in again: claude.ai's Connectors settings for claude.ai
+// connectors, and /mcp for local and plugin servers.
+const CONNECTORS_SETTINGS = 'https://claude.ai/settings/connectors'
+function isClaudeAiConnector(name: string, scope: string): boolean {
+  return scope === 'claudeai' || name.startsWith('claude.ai ')
+}
+
+// Runs /mcp, whose dialog signs a server in; says where to go when /mcp can't run here.
+async function openMcp($: EngineInterface, display: string): Promise<void> {
+  try {
+    await $.command.run({ command: 'mcp' })
+    $.ui.toast(`Opening /mcp to reconnect ${display}…`)
+  } catch {
+    $.ui.toast(`Run /mcp in a Claude Code terminal to reconnect ${display}.`)
+  }
+}
+
+// A neon monogram tile standing in for each connector's logo.
+const TILE_COLORS = ['#ff3ea5', '#2de2e6', '#b967ff', '#ffb347', '#3cf2a0', '#7aa2ff', '#ff7ad1']
+function tileColor(name: string): string {
+  let hash = 0
+  for (let i = 0; i < name.length; i++) {
+    hash = (hash * 31 + name.charCodeAt(i)) >>> 0
+  }
+  return TILE_COLORS[hash % TILE_COLORS.length] ?? '#ff3ea5'
+}
+function tileLetter(display: string): string {
+  const match = /[A-Za-z0-9]/.exec(display)
+  return match === null ? '?' : match[0].toUpperCase()
+}
+function monogram(display: string, color: string): string {
+  const letter = tileLetter(display)
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32"><defs><linearGradient id="m" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${color}"/><stop offset="1" stop-color="#1f1338"/></linearGradient></defs><rect x="1" y="1" width="30" height="30" rx="8" fill="url(#m)" stroke="${color}" stroke-width="1.2"/><text x="16" y="21.5" text-anchor="middle" font-family="monospace" font-weight="700" font-size="15" fill="#f7eeff">${letter}</text></svg>`
+}
+
+function oneLine(text: string, max: number): string {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat
+}
+
 
 const LOOK: ThemeSetArgs = {
   colors: theme,
@@ -319,26 +721,50 @@ export const register: Register = on => {
       $.ui.status(set.reason)
     }
 
-    // The session timer: start it once, and tick every 30 seconds so the band redraws.
+    // The session timer: start it once, and tick every 10 seconds so the band and durations redraw.
     const time = await $.clock.now()
     await update($, startedAt, value => value ?? time)
     await update($, now, () => time)
-    $.clock.every(30000, async () => {
+    $.clock.every(10000, async () => {
       const t = await $.clock.now()
       await update($, now, () => t)
     })
 
     await $.command.register({
       name: 'synthwave-stats',
-      description: 'Open the Synthwave stats pane: tool calls by type, files edited and turn times',
+      description: 'Open the Synthwave session pane: environment, context, usage, connectors and activity',
     })
+
+    refreshSnapshot($).catch(error => $.ui.log(`snapshot: ${String(error)}`))
+    loadLogos($).catch(() => undefined)
 
     return next(e)
   })
 
+  // Keep the context and usage figures live between full refreshes.
+  on('session.measure', ($, e, next) => {
+    update($, snapshot, snap => {
+      if (snap === null) {
+        return snap
+      }
+      const tokens = e.context.tokens ?? snap.tokens
+      return {
+        ...snap,
+        tokens,
+        window: e.context.window,
+        percent: tokens === null ? null : Math.round((tokens / Math.max(1, e.context.window)) * 100),
+        costUsd: e.cost?.usd ?? snap.costUsd,
+        rateLimits: e.rateLimits.map(r => ({ kind: r.kind, percentUsed: r.percentUsed, resetsAt: r.resetsAt ?? null })),
+      }
+    }).catch(() => undefined)
+    return next(e)
+  })
+
   on('command.run', { command: 'synthwave-stats' }, async $ => {
+    await refreshSnapshot($).catch(error => $.ui.log(`snapshot: ${String(error)}`))
+    await refreshAgents($).catch(() => undefined)
     const opened = await $.ui.open({ id: PANE, title: PANE_TITLE })
-    return { text: opened.isPlaced ? 'Synthwave stats pane opened.' : 'Synthwave stats pane is ready, but no surface here can show a pane.' }
+    return { text: opened.isPlaced ? 'Synthwave session pane opened.' : 'Synthwave session pane is ready, but no surface here can show a pane.' }
   })
 
   on('turn.start', async ($, e, next) => {
@@ -361,6 +787,7 @@ export const register: Register = on => {
         await update($, stats, s => ({ ...s, turns: [...s.turns, seconds].slice(-30) }))
         await update($, turnStartedAt, () => null)
       }
+      await refreshSnapshot($).catch(error => $.ui.log(`snapshot: ${String(error)}`))
     }
     return next(e)
   })
@@ -374,10 +801,363 @@ export const register: Register = on => {
     return next(e)
   })
 
+  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+    const ran = await next(e)
+    trackShell($, e.command, e.description, ran).catch(error => $.ui.log(`background: ${String(error)}`))
+    return ran
+  })
+
+  on('tool.call', { tool: 'PowerShell' }, async ($, e, next) => {
+    const ran = await next(e)
+    trackShell($, e.command, e.description, ran).catch(error => $.ui.log(`background: ${String(error)}`))
+    return ran
+  })
+
+  // A stopped task leaves the list.
+  on('tool.call', { tool: 'TaskStop' }, async ($, e, next) => {
+    const ran = await next(e)
+    const id = e.task_id ?? e.shell_id
+    if (id !== undefined && ran.isError !== true) {
+      update($, background, list => list.filter(t => t.id !== id)).catch(() => undefined)
+      update($, agents, list => list.filter(t => t.id !== id)).catch(() => undefined)
+    }
+    return ran
+  })
+
+  // When Claude stops, the engine lists every task still in flight: take that as the truth.
+  on('classic.Stop', async ($, e, next) => {
+    const tasks = e.background_tasks
+    if (tasks !== undefined) {
+      const time = await $.clock.now()
+      update($, background, list =>
+        tasks
+          .filter(t => t.type !== 'subagent')
+          .map(t => ({
+            id: t.id,
+            type: t.type,
+            status: t.status,
+            description: t.description,
+            command: t.command ?? null,
+            since: list.find(old => old.id === t.id)?.since ?? time,
+          })),
+      ).catch(() => undefined)
+    }
+    refreshAgents($).catch(() => undefined)
+    return next(e)
+  })
+
+  on('classic.SubagentStart', ($, e, next) => {
+    refreshAgents($).catch(() => undefined)
+    return next(e)
+  })
+
+  on('classic.SubagentStop', ($, e, next) => {
+    refreshAgents($).catch(() => undefined)
+    return next(e)
+  })
+
   // The stats pane: tool calls by type, files edited, and turn times.
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text } = $.ui.resolve(e)
+    const { Box, Text, Button, Link } = $.ui.resolve(e)
     const s = await read($, stats)
+    const snap = await read($, snapshot)
+    const bgTasks = await read($, background)
+    const bgAgents = await read($, agents)
+    const tick = await read($, now)
+    const taskOpen = await read($, openTask)
+    const groupOpen = await read($, openConnectors)
+    const logoMap = await read($, logos)
+    const freshen = async () => {
+      const t = await $.clock.now()
+      await update($, now, () => t)
+    }
+    const servers = (await $.state.get({ plugin: 'engine', key: 'servers' })).value ?? []
+
+    const heading = (label: string) => (
+      <Text color="#2de2e6" bold>
+        {label}
+      </Text>
+    )
+    const line = (label: string, value: string, color?: string) => (
+      <Text wrap="truncate-middle">
+        <Text dimColor>{label.padEnd(10)}</Text>
+        <Text color={color}>{value}</Text>
+      </Text>
+    )
+
+    let contextView
+    if (snap === null) {
+      contextView = <Text dimColor>Measuring context…</Text>
+    } else {
+      const used = snap.tokens ?? 0
+      let bar
+      if (e.surface === 'desktop' || e.surface === 'mobile') {
+        const { Svg } = $.ui.resolve(e)
+        bar = <Svg source={contextBar(snap.rows, snap.window)} alt={`Context ${snap.percent ?? 0}% used`} />
+      } else {
+        const cells = 24
+        const filled = Math.round(((snap.percent ?? 0) / 100) * cells)
+        bar = (
+          <Text>
+            <Text color="#ff3ea5">{'█'.repeat(filled)}</Text>
+            <Text dimColor>{'░'.repeat(Math.max(0, cells - filled))}</Text>
+          </Text>
+        )
+      }
+      const live = snap.rows.filter(r => !r.isDeferred)
+      const deferred = snap.rows.filter(r => r.isDeferred)
+      contextView = (
+        <Box flexDirection="column">
+          <Text>
+            <Text color="#f7eeff" bold>
+              {snap.percent ?? 0}% used
+            </Text>
+            <Text dimColor>
+              {'  '}
+              {formatTokens(used)} / {formatTokens(snap.window)}
+            </Text>
+          </Text>
+          {bar}
+          {snap.autoCompactAt !== null && <Text dimColor>Auto-compact at {formatTokens(snap.autoCompactAt)}</Text>}
+          {live.map(r => (
+            <Text wrap="truncate-end">
+              <Text color={rowColor(r.id)}>■ </Text>
+              {r.name.padEnd(20)}
+              <Text dimColor>
+                {formatTokens(r.tokens).padStart(7)} {percentOf(r.tokens, snap.window).padStart(6)}
+              </Text>
+            </Text>
+          ))}
+          {deferred.map(r => (
+            <Text dimColor wrap="truncate-end">
+              ■ {r.name.padEnd(20)}
+              {formatTokens(r.tokens).padStart(7)}      —
+            </Text>
+          ))}
+        </Box>
+      )
+    }
+
+    // The connector popup: a floating card over the pane, listing one group.
+    const openGroup = CONNECTOR_GROUPS.find(g => g.state === groupOpen)
+    const groupMembers = openGroup === undefined ? [] : [...servers].filter(v => groupOf(v, servers) === openGroup.state).sort((x, y) => connectorName(x.name).localeCompare(connectorName(y.name)))
+    let popup = null
+    if (openGroup !== undefined && groupMembers.length > 0) {
+      const isGraphicPopup = e.surface === 'desktop' || e.surface === 'mobile'
+      const rows = groupMembers.map(v => {
+        const display = connectorName(v.name)
+        const color = tileColor(v.name)
+        const site = logoSite(display)
+        const png = site === undefined ? null : (logoMap[site] ?? null)
+        let logo
+        if (png !== null) {
+          const { Image } = $.ui.resolve(e)
+          logo = <Image source={{ png }} columns={4} rows={2} alt={`${display} logo`} />
+        } else if (e.surface === 'desktop' || e.surface === 'mobile') {
+          const { Svg } = $.ui.resolve(e)
+          logo = <Svg source={monogram(display, color)} alt={`${display} logo`} width={32} height={32} />
+        } else {
+          logo = (
+            <Text backgroundColor={color} color="#120a24" bold>
+              {' '}
+              {tileLetter(display)}{' '}
+            </Text>
+          )
+        }
+        return (
+          <Box flexDirection="row" alignItems="center" gap={isGraphicPopup ? 2 : 1} paddingY={isGraphicPopup ? 1 : 0} borderStyle="single" borderColor="#2a1d40">
+            {logo}
+            <Box flexDirection="column" flexGrow={1}>
+              <Text color="#f7eeff" bold wrap="truncate-end">
+                {display}
+              </Text>
+              <Text dimColor wrap="truncate-end">
+                {connectorKind(v.scope, v.name)}
+              </Text>
+            </Box>
+            {openGroup.state !== 'needs-auth' ? (
+              <Text color={openGroup.color} backgroundColor={`${openGroup.color}22`} bold size="caption">
+                {' '}
+                {openGroup.badge}{' '}
+              </Text>
+            ) : isClaudeAiConnector(v.name, v.scope) ? (
+              <Link href={CONNECTORS_SETTINGS}>
+                <Text color="#120a24" backgroundColor="#ff3ea5" bold>
+                  {' '}
+                  Reconnect ↗{' '}
+                </Text>
+              </Link>
+            ) : e.surface === 'terminal' ? (
+              <Button key={`reconnect-${v.name}`} variant="primary" label="Reconnect" onPress={() => openMcp($, display)} />
+            ) : (
+              <Text color="#ffb347" backgroundColor="#ffb34722" bold size="caption">
+                {' '}
+                Sign in from a terminal{' '}
+              </Text>
+            )}
+          </Box>
+        )
+      })
+      popup = (
+        <Box position="absolute" top={1} left={0} right={0} flexDirection="column" backgroundColor="#120a24" borderStyle="round" borderColor={openGroup.color} padding={1}>
+          <Box flexDirection="row" alignItems="center">
+            <Box flexGrow={1}>
+              <Text color="#ff3ea5" bold>
+                ▶ CONNECTORS
+              </Text>
+              <Text color={openGroup.color} bold>
+                {' · '}
+                {openGroup.title.toUpperCase()} · {groupMembers.length}
+              </Text>
+            </Box>
+            <Button key="connectors-close" role="dismiss" label="Close" onPress={() => update($, openConnectors, () => null)} />
+          </Box>
+          {rows}
+          {openGroup.state === 'needs-auth' && (
+            <Text dimColor>
+              {e.surface === 'terminal'
+                ? "Reconnect ↗ opens claude.ai's Connectors settings; Reconnect opens /mcp to sign in. The list updates once each one signs in."
+                : "Reconnect ↗ opens claude.ai's Connectors settings. The others sign in from a terminal: run claude there and type /mcp. The list updates once each one signs in."}
+            </Text>
+          )}
+          {openGroup.state === 'failed' && <Text dimColor>See why with /mcp in a terminal.</Text>}
+          {openGroup.state === 'copy' && (
+            <Text dimColor>Plugins bring their own server for these services, never signed in. The connector of the same name is connected, so these need nothing.</Text>
+          )}
+        </Box>
+      )
+    }
+
+    const sessionView = (
+      <Box flexDirection="column" gap={1}>
+        <Box flexDirection="column">
+          {heading(`BACKGROUND · ${bgTasks.length + bgAgents.length}`)}
+          {bgTasks.length + bgAgents.length === 0 ? (
+            <Text dimColor>Nothing running in the background.</Text>
+          ) : (
+            [...bgTasks, ...bgAgents].map(t => {
+              const look = bgLook(t.type)
+              const label = t.description !== '' ? t.description : (t.command ?? t.id)
+              const isOpen = taskOpen === t.id
+              const running = t.since === null || tick === 0 ? null : Math.max(0, tick - t.since)
+              return (
+                <Box flexDirection="column">
+                  <Button
+                    key={`task-${t.id}`}
+                    plain
+                    label={`${isOpen ? 'Close' : 'Open'} ${t.type} ${label}`}
+                    onPress={async () => {
+                      await freshen()
+                      await update($, openTask, current => (current === t.id ? null : t.id))
+                    }}
+                  >
+                    <Text color={look.color} bold>
+                      {isOpen ? '▾' : '▸'} {look.icon} {t.type.toUpperCase()}
+                    </Text>{' '}
+                    {oneLine(label, 56)}
+                    <Text dimColor>
+                      {' · '}
+                      {t.status}
+                      {running === null ? '' : ` · ${formatElapsed(running)}`}
+                    </Text>
+                  </Button>
+                  {isOpen && (
+                    <Box flexDirection="column" paddingLeft={2}>
+                      {line('Running', running === null ? 'unknown' : formatDuration(running), '#f7eeff')}
+                      {line('Status', t.status, look.color)}
+                      {t.description !== '' && (
+                        <Text>
+                          <Text dimColor>{'Task'.padEnd(10)}</Text>
+                          {t.description}
+                        </Text>
+                      )}
+                      {t.command !== null && (
+                        <Box flexDirection="column">
+                          <Text dimColor>Command</Text>
+                          <Text color="#2de2e6" mono wrap="wrap">
+                            {t.command}
+                          </Text>
+                        </Box>
+                      )}
+                      {line('ID', t.id)}
+                    </Box>
+                  )}
+                </Box>
+              )
+            })
+          )}
+        </Box>
+
+        <Box flexDirection="column">
+          {heading('CONTEXT')}
+          {contextView}
+        </Box>
+
+        {snap !== null && (snap.costUsd !== null || snap.rateLimits.length > 0) && (
+          <Box flexDirection="column">
+            {heading('USAGE')}
+            {snap.costUsd !== null && line('Cost', `$${snap.costUsd.toFixed(2)}`, '#3cf2a0')}
+            {snap.rateLimits.map(r =>
+              line(rateLabel(r.kind), `${Math.round(r.percentUsed)}% used`, r.percentUsed >= 80 ? '#ff4d6d' : '#f7eeff'),
+            )}
+          </Box>
+        )}
+
+        <Box flexDirection="column">
+          {heading(`CONNECTORS · ${servers.length}`)}
+          {servers.length === 0 ? (
+            <Text dimColor>No connectors.</Text>
+          ) : (
+            <Box flexDirection="column">
+              {CONNECTOR_GROUPS.map(g => {
+                const members = servers.filter(v => groupOf(v, servers) === g.state)
+                if (members.length === 0) {
+                  return null
+                }
+                const isOpen = groupOpen === g.state
+                return (
+                  <Box flexDirection="column">
+                    <Button
+                      key={`connectors-${g.state}`}
+                      plain
+                      label={`${isOpen ? 'Close' : 'Open'} ${members.length} ${g.word}`}
+                      onPress={async () => {
+                        await update($, openConnectors, current => (current === g.state ? null : g.state))
+                        const sites = members.map(v => logoSite(connectorName(v.name))).filter((site): site is string => site !== undefined)
+                        fetchLogos($, sites).catch(error => $.ui.log(`logos: ${String(error)}`))
+                      }}
+                    >
+                      <Text color={g.color}>
+                        {isOpen ? '▾' : '▸'} {g.icon} {members.length} {g.word}
+                      </Text>
+                    </Button>
+                  </Box>
+                )
+              })}
+            </Box>
+          )}
+        </Box>
+
+        {snap !== null && (
+          <Box flexDirection="column">
+            {heading('MEMORY & TOOLS')}
+            {line('Memory', `${snap.memoryFiles} ${snap.memoryFiles === 1 ? 'file' : 'files'}`)}
+            {line('Skills', String(snap.skills))}
+            {line('MCP tools', String(snap.mcpTools))}
+            {line('Agents', String(snap.agents))}
+          </Box>
+        )}
+
+        <Button
+          key="refresh"
+          label="Refresh"
+          onPress={() => {
+            refreshSnapshot($).catch(error => $.ui.log(`snapshot: ${String(error)}`))
+            refreshAgents($).catch(() => undefined)
+          }}
+        />
+      </Box>
+    )
     const total = Object.values(s.byTag).reduce((a, b) => a + b, 0)
     const finished = s.turns.length
     const average = finished === 0 ? 0 : Math.round(s.turns.reduce((a, b) => a + b, 0) / finished)
@@ -410,7 +1190,13 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column" gap={1} padding={isGraphic ? 1 : 0}>
         <Text color="#ff3ea5" bold>
-          ▶ SESSION STATS
+          ▶ SESSION
+        </Text>
+
+        {sessionView}
+
+        <Text color="#ff3ea5" bold>
+          ▶ ACTIVITY
         </Text>
 
         <Box flexDirection="column">
@@ -453,6 +1239,7 @@ export const register: Register = on => {
             </Box>
           )}
         </Box>
+        {popup}
       </Box>
     )
   })
