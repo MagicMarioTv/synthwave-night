@@ -126,6 +126,8 @@ declare module 'claude-code' {
       litWindows: number
       /** The seasonal sky: auto (by the calendar), off, or one season held. */
       seasonMode: string
+      /** How far the context window is toward auto-compact (or toward full), 0 to 1 in steps of 0.05. */
+      horizon: number
     }
   }
 }

@@ -130,6 +130,8 @@ type SceneExtras = {
   lit: number
   /** The seasonal sky to draw, or null for none. */
   season: Season | null
+  /** How far the sun has sunk toward the horizon, 0 to 1: how full the context window is. */
+  sink: number
   /** Seconds on the clock: every animation starts at the phase this time puts it at, so a
    * redrawn scene carries on where the last one was instead of jumping back to the start. */
   t: number
@@ -432,7 +434,7 @@ function buildScene(p: Palette, isBusy: boolean, extra: SceneExtras): string {
 <stop offset="1" stop-color="${p.accent}" stop-opacity="0"/>
 </radialGradient>
 <mask id="cut">
-<rect x="560" y="240" width="480" height="440" fill="#ffffff"/>
+<rect x="560" y="240" width="480" height="${HORIZON - 240}" fill="#ffffff"/>
 ${stripes.join('')}
 </mask>
 </defs>
@@ -448,8 +450,10 @@ ${season.css}
 </style>
 <rect width="1600" height="900" fill="url(#sky)"/>
 <g>${stars.join('')}</g>
+<g transform="translate(0 ${Math.round(extra.sink * 250)})" opacity="${(1 - extra.sink * 0.25).toFixed(2)}">
 <circle class="sunglow" cx="800" cy="500" r="330" fill="url(#glow)"/>
-<circle cx="800" cy="460" r="200" fill="url(#sun)" mask="url(#cut)"/>
+</g>
+<circle cx="800" cy="${460 + Math.round(extra.sink * 250)}" r="200" fill="url(#sun)" mask="url(#cut)" opacity="${(1 - extra.sink * 0.15).toFixed(2)}"/>
 <path d="M0 ${HORIZON} L120 540 L230 575 L360 500 L470 560 L560 530 L640 ${HORIZON} Z" fill="${p.mountain}" stroke="${p.peaks[0]}" stroke-width="2" stroke-linejoin="round"/>
 <path d="M960 ${HORIZON} L1050 520 L1150 565 L1260 490 L1380 555 L1480 515 L1600 560 L1600 ${HORIZON} Z" fill="${p.mountain}" stroke="${p.peaks[1]}" stroke-width="2" stroke-linejoin="round"/>
 ${skylineSvg(p, extra.lit)}
@@ -457,7 +461,7 @@ ${skylineSvg(p, extra.lit)}
 <g class="grid fan">${fan.join('')}</g>
 <g class="grid still">${still.join('')}</g>
 ${isBusy ? `<g class="grid">${rolling.join('')}</g>` : ''}
-<line x1="0" y1="${HORIZON}" x2="1600" y2="${HORIZON}" stroke="${p.horizon}" stroke-width="2.5"/>
+<line x1="0" y1="${HORIZON}" x2="1600" y2="${HORIZON}" stroke="${extra.sink >= 0.85 ? '#ff4d6d' : p.horizon}" stroke-width="${extra.sink >= 0.85 ? 3.5 : 2.5}"/>
 ${speedometer(p, extra.speed, isBusy)}
 ${car}
 ${season.svg}
@@ -474,6 +478,8 @@ const callTimes = atom({ plugin: 'synthwave-night', key: 'callTimes' } as const,
 const litWindows = atom({ plugin: 'synthwave-night', key: 'litWindows' } as const, 0)
 const seasonMode = atom({ plugin: 'synthwave-night', key: 'seasonMode' } as const, 'auto')
 const SEASON_STORE = 'season'
+// The context horizon: how far the sun has sunk, by how full the context window is.
+const horizon = atom({ plugin: 'synthwave-night', key: 'horizon' } as const, 0)
 const startedAt = atom({ plugin: 'synthwave-night', key: 'startedAt' } as const, null)
 const now = atom({ plugin: 'synthwave-night', key: 'now' } as const, 0)
 const tools = atom({ plugin: 'synthwave-night', key: 'tools' } as const, 0)
@@ -691,6 +697,15 @@ async function refreshSnapshot($: EngineInterface): Promise<void> {
     rateLimits: usage.rateLimits.map(r => ({ kind: r.kind, percentUsed: r.percentUsed, resetsAt: r.resetsAt ?? null })),
   }
   await update($, snapshot, () => snap)
+  // The sun sinks toward the horizon as context fills: measured against the auto-compact
+  // point when there is one, else the whole window. Kept in 5% steps so the scene redraws rarely.
+  if (tokens !== null) {
+    const limit = snap.autoCompactAt ?? snap.window
+    const level = Math.round(Math.min(1, Math.max(0, tokens / Math.max(1, limit))) * 20) / 20
+    if ((await read($, horizon)) !== level) {
+      await update($, horizon, () => level)
+    }
+  }
 }
 
 // One stacked bar of the context window, free space as the track.
@@ -2175,10 +2190,11 @@ export const register: Register = on => {
     const lit = await read($, litWindows)
     const mode = await read($, seasonMode)
     const ms = await $.clock.now()
+    const sink = await read($, horizon)
     const season = mode === 'off' ? null : mode === 'auto' ? seasonOn(new Date(ms)) : (SEASONS as string[]).includes(mode) ? (mode as Season) : null
     return (
       <Svg
-        source={sceneFor(pal, busy, { speed: busy ? reading : 0, lit, season, t: ms / 1000 })}
+        source={sceneFor(pal, busy, { speed: busy ? reading : 0, lit, season, sink, t: ms / 1000 })}
         alt={busy ? 'A synthwave sunset: a neon car drives over a rolling grid' : 'A synthwave sunset: a neon car parked on the grid below a striped sun'}
         isInteractive
       />

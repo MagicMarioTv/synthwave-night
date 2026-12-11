@@ -634,3 +634,59 @@ test('the band glows cool at a turn start and hot after a long turn', async ($, 
   expect((await ui.find({ type: 'Text', text: /working/ }))?.text).toBe('● working 11m 40s')
   await ui.unmount()
 })
+
+test('the sun sinks toward the horizon as the context window fills toward auto-compact', async ($, on) => {
+  let tokens = 0
+  on('clock.now', () => ({ value: JUN_11 }))
+  on('ui.log', () => ({ value: undefined }))
+  on('turn.start', (_, e) => ({ turnId: (e as { turnId?: string }).turnId ?? 't1' }))
+  on('turn.complete', () => ({ text: 'done' }))
+  on('process.run', () => ({ value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('session.usage', () => ({
+    value: {
+      startedAt: 0,
+      rateLimits: [],
+      context: {
+        tokens,
+        window: 400000,
+        breakdown: {
+          categories: [],
+          totalTokens: tokens,
+          maxTokens: 400000,
+          rawMaxTokens: 400000,
+          autocompactSource: 'model-default',
+          percentage: 0,
+          gridRows: [],
+          model: 'claude-opus-5-5',
+          modelLabel: 'Opus 5.5',
+          memoryFiles: [],
+          mcpTools: [],
+          agents: [],
+          isAutoCompactEnabled: true,
+          autoCompactThreshold: 300000,
+          apiUsage: null,
+        },
+      },
+    },
+  }))
+  const turn = async () => {
+    await $.turn.start({ text: 'go', turnId: 't1' } as never)
+    await $.turn.complete({ answer: 'done', durationMs: 1000, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  }
+  const drop = (src: string) => Number(/<g transform="translate\(0 (\d+)\)" opacity/.exec(src)?.[1])
+
+  await turn()
+  expect(drop(await sceneSource($))).toBe(0)
+  // Half way to auto-compact at 300,000 tokens.
+  tokens = 150000
+  await turn()
+  let src = await sceneSource($)
+  expect(drop(src)).toBe(125)
+  expect(src).not.toContain('stroke="#ff4d6d" stroke-width="3.5"')
+  // Near auto-compact the horizon line turns red.
+  tokens = 270000
+  await turn()
+  src = await sceneSource($)
+  expect(drop(src)).toBe(225)
+  expect(src).toContain('stroke="#ff4d6d" stroke-width="3.5"')
+})
