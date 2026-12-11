@@ -1,1 +1,1 @@
-{ "name": "synthwave-night", "version": "0.2.0", "description": "A synthwave look: neon pink and cyan on deep purple, with a sunset grid horizon, a neon status band and tool-call tags.", "types": "./types/index.d.ts" }
+{ "name": "synthwave-night", "version": "0.3.0", "description": "A synthwave look: neon pink and cyan on deep purple, with a sunset grid horizon, a neon status band, tool-call tags and a session stats pane.", "types": "./types/index.d.ts" }
