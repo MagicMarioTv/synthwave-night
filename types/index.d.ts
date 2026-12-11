@@ -142,6 +142,8 @@ declare module 'claude-code' {
       weekly: number | null
       /** When Claude last called an MCP tool, in clock milliseconds; 0 before the first. */
       lastMcpAt: number
+      /** How many web searches and fetches are running now, for the satellite. */
+      webCalls: number
       /** The file Claude is editing, or last edited this session, by path; null before the first edit. */
       editingFile: string | null
       /** The shell command Claude is running now, or null when none is. */

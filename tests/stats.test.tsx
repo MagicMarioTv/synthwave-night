@@ -924,3 +924,42 @@ test('the radio tower blinks always and pulses for a moment after an MCP call', 
   when = JUN_11 + 5000
   expect(await sceneSource($)).not.toContain('class="ping"')
 })
+
+test('a satellite crosses the sky while a web search or fetch runs, and only then', async ($, on) => {
+  const seen: string[] = []
+  on('clock.now', () => ({ value: JUN_11 }))
+  on('ui.log', () => ({ value: undefined }))
+  on('process.run', () => ({ value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('tool.call', async () => {
+    seen.push(await sceneSource($))
+    return { result: {} }
+  })
+  expect(await sceneSource($)).not.toContain('class="sat"')
+  await $.tool.call({ tool: 'WebSearch', query: 'synthwave' } as never)
+  await $.tool.call({ tool: 'WebFetch', url: 'https://example.com', prompt: 'x' } as never)
+  await $.tool.call({ tool: 'Read', file_path: '/a.ts' } as never)
+  expect(seen[0]).toContain('class="sat"')
+  expect(seen[1]).toContain('class="sat"')
+  expect(seen[2]).not.toContain('class="sat"')
+  expect(await sceneSource($)).not.toContain('class="sat"')
+})
+
+test('guest stars keep a rare schedule from the clock: a few seconds in view, then long gaps', async ($, on) => {
+  let when = JUN_11
+  on('clock.now', () => ({ value: when }))
+  on('ui.log', () => ({ value: undefined }))
+  const src = await sceneSource($)
+  for (const id of ['ufo', 'comet', 'birds']) {
+    expect(src).toContain(`class="guest-${id}"`)
+  }
+  // Each guest's loop runs for minutes and it is in view for well under 3% of it.
+  const loops = [...src.matchAll(/@keyframes pass-(\w+) \{ 0% \{[^}]*\} [\d.]+% \{[^}]*\} ([\d.]+)% /g)]
+  expect(loops.length).toBe(3)
+  for (const m of loops) {
+    expect(Number(m[2])).toBeLessThan(3)
+  }
+  const delay = (text: string) => Number(/class="guest-ufo" style="animation-delay: -([\d.]+)s"/.exec(text)?.[1])
+  const before = delay(src)
+  when = JUN_11 + 10000
+  expect(delay(await sceneSource($))).toBe((before + 10) % (13 * 60))
+})

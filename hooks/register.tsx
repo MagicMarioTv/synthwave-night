@@ -139,6 +139,8 @@ type SceneExtras = {
   fuel: number | null
   /** Seconds since the last MCP tool call, or null when none was recent enough to show. */
   mcpAgo: number | null
+  /** True while a web search or fetch runs: the satellite crosses the sky. */
+  isOnline: boolean
   /** The local hour as a fraction, 0 to 24, and the moon's age as a fraction of its cycle. */
   hour: number
   moonAge: number
@@ -306,6 +308,95 @@ ${light}
 // The radio tower: a mast on a rooftop at the left of the skyline. Its red light blinks all
 // the time, and rings pulse out from it for a moment each time Claude calls an MCP tool.
 const TOWER_PULSE = 2.4
+// The satellite: while Claude searches or fetches the web, a small satellite with solar
+// panels crosses the upper sky from left to right, its light blinking, in a loop timed from
+// the clock so a redraw carries it on from where it was.
+const SATELLITE_SECONDS = 16
+function satellite(p: Palette, t: number): string {
+  return `<style>.sat { animation: orbit ${SATELLITE_SECONDS}s linear infinite; will-change: transform; } @keyframes orbit { from { transform: translate(-60px, 0px); } 50% { transform: translate(800px, -55px); } to { transform: translate(1660px, 0px); } } .satlight { animation: satblink 1s steps(1) infinite; } @keyframes satblink { 50% { opacity: 0.1; } }</style>
+<g transform="translate(0 190)"><g class="sat" style="animation-delay: ${phase(t, SATELLITE_SECONDS)}">
+<g transform="scale(1.6)">
+<line x1="-46" y1="0" x2="-14" y2="0" stroke="${p.second}" stroke-opacity="0.35" stroke-width="1.5" stroke-dasharray="3 4"/>
+<rect x="-11" y="-4" width="7" height="8" fill="${p.third}" stroke="${p.second}" stroke-width="0.8"/>
+<rect x="4" y="-4" width="7" height="8" fill="${p.third}" stroke="${p.second}" stroke-width="0.8"/>
+<line x1="-4" y1="0" x2="4" y2="0" stroke="${p.text[1]}" stroke-width="1.2"/>
+<rect x="-3" y="-3" width="6" height="6" rx="1" fill="#e8e0ff"/>
+<circle class="satlight" cx="0" cy="-5.5" r="1.8" fill="${p.second}" style="animation-delay: ${phase(t, 1)}"/>
+<circle cx="0" cy="0" r="10" fill="${p.second}" opacity="0.12"/>
+</g></g></g>`
+}
+
+// Guest stars: now and then a UFO, a comet or a flock of neon birds crosses the sky. Each
+// guest has a long loop of its own (13, 17 and 19 minutes) and is in view for only a few
+// seconds of it; the rest of the loop it waits off screen. The loops are timed from the clock,
+// so the visits keep their schedule across redraws, and with periods that share no factor
+// they rarely meet.
+type Guest = { id: string; period: number; seconds: number; offset: number; from: [number, number]; via: [number, number]; to: [number, number]; y: number; body: (p: Palette, t: number) => string }
+
+const GUESTS: Guest[] = [
+  {
+    id: 'ufo',
+    period: 13 * 60,
+    seconds: 14,
+    offset: 0,
+    from: [-90, 0],
+    via: [800, 40],
+    to: [1690, -20],
+    y: 240,
+    body: (p, t) => `<g class="wobble" style="animation-delay: ${phase(t, 1.4)}">
+<path d="M-14 -4 Q0 -22 14 -4 Z" fill="#9fffe6" fill-opacity="0.55" stroke="${p.second}" stroke-width="1"/>
+<ellipse cx="0" cy="0" rx="30" ry="8" fill="#1d1236" stroke="${p.accent}" stroke-width="2"/>
+<circle cx="-16" cy="1" r="2" fill="${p.second}"/><circle cx="0" cy="3" r="2" fill="#ffe66d"/><circle cx="16" cy="1" r="2" fill="${p.accent}"/>
+<path d="M-10 8 L-24 54 L24 54 L10 8 Z" fill="${p.second}" opacity="0.12"/>
+</g>`,
+  },
+  {
+    id: 'comet',
+    period: 17 * 60,
+    seconds: 4,
+    offset: 4 * 60,
+    from: [1450, 60],
+    via: [900, 190],
+    to: [300, 330],
+    y: 0,
+    body: p => `<line x1="0" y1="0" x2="150" y2="-35" stroke="url(#comettail)" stroke-width="5" stroke-linecap="round"/>
+<line x1="0" y1="0" x2="90" y2="-21" stroke="#ffffff" stroke-opacity="0.7" stroke-width="1.5" stroke-linecap="round"/>
+<circle cx="0" cy="0" r="9" fill="${p.second}" opacity="0.3"/>
+<circle cx="0" cy="0" r="4" fill="#ffffff"/>`,
+  },
+  {
+    id: 'birds',
+    period: 19 * 60,
+    seconds: 18,
+    offset: 9 * 60,
+    from: [1690, 0],
+    via: [800, -30],
+    to: [-110, 10],
+    y: 310,
+    body: (p, t) =>
+      ([[0, 0], [22, -12], [22, 12], [44, -22], [44, 22]] as [number, number][])
+        .map(([bx, by], i) => `<path class="flap" style="animation-delay: ${phase(t, 0.7, i * 0.13)}" d="M${bx - 8} ${by - 4} L${bx} ${by + 2} L${bx + 8} ${by - 4}" fill="none" stroke="${i % 2 === 0 ? p.accent : p.second}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`)
+        .join(''),
+  },
+]
+
+function guestsSvg(p: Palette, t: number): string {
+  const css: string[] = [
+    '.wobble { animation: wobble 1.4s ease-in-out infinite; } @keyframes wobble { 0%, 100% { transform: translate(0px, 0px) rotate(-3deg); } 50% { transform: translate(0px, -6px) rotate(3deg); } }',
+    '.flap { transform-box: fill-box; transform-origin: 50% 50%; animation: flap 0.7s ease-in-out infinite; } @keyframes flap { 0%, 100% { transform: scaleY(1); } 50% { transform: scaleY(-0.6); } }',
+  ]
+  const shapes: string[] = []
+  for (const g of GUESTS) {
+    const end = (g.seconds / g.period) * 100
+    const at = ([x, y]: [number, number]) => `transform: translate(${x}px, ${y}px);`
+    css.push(`.guest-${g.id} { animation: pass-${g.id} ${g.period}s linear infinite; opacity: 0; } @keyframes pass-${g.id} { 0% { ${at(g.from)} opacity: 1; } ${(end / 2).toFixed(4)}% { ${at(g.via)} opacity: 1; } ${end.toFixed(4)}% { ${at(g.to)} opacity: 1; } ${(end + 0.001).toFixed(4)}% { ${at(g.to)} opacity: 0; } 100% { ${at(g.to)} opacity: 0; } }`)
+    shapes.push(`<g transform="translate(0 ${g.y})"><g class="guest-${g.id}" style="animation-delay: ${phase(t, g.period, g.offset)}">${g.body(p, t)}</g></g>`)
+  }
+  return `<defs><linearGradient id="comettail" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="${p.second}" stop-opacity="0.9"/><stop offset="1" stop-color="${p.accent}" stop-opacity="0"/></linearGradient></defs>
+<style>${css.join(' ')}</style>
+${shapes.join('\n')}`
+}
+
 function radioTower(p: Palette, t: number, mcpAgo: number | null): string {
   const roof = skyline().roofs.find(b => b.x <= 300 && b.x + b.w >= 300) ?? skyline().roofs[1] ?? { x: 280, w: 50, top: 500 }
   const x = roof.x + Math.round(roof.w / 2)
@@ -667,6 +758,8 @@ ${season.css}
 </style>
 <rect width="1600" height="900" fill="url(#sky)"/>
 <g>${stars.join('')}</g>
+${guestsSvg(p, extra.t)}
+${extra.isOnline ? satellite(p, extra.t) : ''}
 <g transform="translate(0 ${Math.round(extra.sink * 250)})" opacity="${(1 - extra.sink * 0.25).toFixed(2)}">
 <circle class="sunglow" cx="800" cy="500" r="330" fill="url(#glow)"/>
 </g>
@@ -705,6 +798,19 @@ const runningCommand = atom({ plugin: 'synthwave-night', key: 'runningCommand' }
 
 // Runs a shell call with its command on the billboard, and takes it down when the call ends,
 // unless another command has taken its place meanwhile.
+// The satellite's count of web searches and fetches running now.
+const webCalls = atom({ plugin: 'synthwave-night', key: 'webCalls' } as const, 0)
+
+// Runs a web search or fetch with the satellite up, and brings it down when the last one ends.
+async function withSatellite<T>($: EngineInterface, run: () => Promise<T>): Promise<T> {
+  await update($, webCalls, n => n + 1).catch(() => undefined)
+  try {
+    return await run()
+  } finally {
+    await update($, webCalls, n => Math.max(0, n - 1)).catch(() => undefined)
+  }
+}
+
 async function withTicker<T>($: EngineInterface, command: string, run: () => Promise<T>): Promise<T> {
   await update($, runningCommand, () => command).catch(() => undefined)
   try {
@@ -1770,6 +1876,7 @@ export const register: Register = on => {
     if (e.agentId === undefined) {
       await update($, isWorking, () => false)
       await update($, runningCommand, () => null)
+      await update($, webCalls, () => 0)
       const t = await $.clock.now()
       await update($, now, () => t)
       const began = await read($, turnStartedAt)
@@ -1803,6 +1910,9 @@ export const register: Register = on => {
     }
     return next(e)
   })
+
+  on('tool.call', { tool: 'WebSearch' }, ($, e, next) => withSatellite($, () => next(e)))
+  on('tool.call', { tool: 'WebFetch' }, ($, e, next) => withSatellite($, () => next(e)))
 
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const ran = await withTicker($, e.command, () => next(e))
@@ -2509,6 +2619,7 @@ export const register: Register = on => {
     const editing = await read($, editingFile)
     const command = await read($, runningCommand)
     const fuelLeft = await read($, fuel)
+    const isOnline = (await read($, webCalls)) > 0
     const mcpAt = await read($, lastMcpAt)
     const mcpAgo = mcpAt > 0 && ms - mcpAt < TOWER_PULSE * 1000 ? (ms - mcpAt) / 1000 : null
     const local = new Date(ms)
@@ -2522,7 +2633,7 @@ export const register: Register = on => {
     const season = mode === 'off' ? null : mode === 'auto' ? seasonOn(new Date(ms)) : (SEASONS as string[]).includes(mode) ? (mode as Season) : null
     return (
       <Svg
-        source={sceneFor(pal, busy, { weekly: weekUsed, lit, editing: editing === null ? null : baseName(editing), command, ads, fuel: fuelLeft, mcpAgo, hour, moonAge: Math.round(moonAgeAt(ms) * 100) / 100, season, sink, t: ms / 1000 })}
+        source={sceneFor(pal, busy, { weekly: weekUsed, lit, editing: editing === null ? null : baseName(editing), command, ads, fuel: fuelLeft, mcpAgo, isOnline, hour, moonAge: Math.round(moonAgeAt(ms) * 100) / 100, season, sink, t: ms / 1000 })}
         alt={busy ? 'A synthwave sunset: a neon car drives over a rolling grid' : 'A synthwave sunset: a neon car parked on the grid below a striped sun'}
         isInteractive
       />
