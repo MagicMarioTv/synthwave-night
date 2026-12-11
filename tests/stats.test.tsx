@@ -792,3 +792,27 @@ test('the billboard names the file Claude is editing, then the last one edited',
   expect(src).toContain('>LAST EDIT<')
   expect(src).toContain('>a-really…ent-name.tsx<')
 })
+
+test('the billboard scrolls the shell command while it runs, then goes back to the file', async ($, on) => {
+  let during = ''
+  on('clock.now', () => ({ value: JUN_11 }))
+  on('ui.log', () => ({ value: undefined }))
+  on('process.run', () => ({ value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('turn.start', (_, e) => ({ turnId: (e as { turnId?: string }).turnId ?? 't1' }))
+  on('tool.call', async (_, e) => {
+    if ((e as { tool: string }).tool === 'Bash') {
+      during = await sceneSource($)
+    }
+    return { result: {} }
+  })
+  await $.turn.start({ text: 'go', turnId: 't1' } as never)
+  await $.tool.call({ tool: 'Edit', file_path: '/src/app.ts', old_string: 'a', new_string: 'b' } as never)
+  await $.tool.call({ tool: 'Bash', command: 'npm   test\n  -- --watch=false && echo "<ok>"' } as never)
+  expect(during).toContain('>NOW RUNNING<')
+  expect(during).toContain('npm test -- --watch=false &amp;&amp; echo &quot;&lt;ok&gt;&quot;')
+  expect(during).toContain('class="tick"')
+  const after = await sceneSource($)
+  expect(after).not.toContain('class="tick"')
+  expect(after).toContain('>NOW EDITING<')
+  expect(after).toContain('>app.ts<')
+})

@@ -140,6 +140,8 @@ declare module 'claude-code' {
       horizon: number
       /** The file Claude is editing, or last edited this session, by path; null before the first edit. */
       editingFile: string | null
+      /** The shell command Claude is running now, or null when none is. */
+      runningCommand: string | null
       /** True once the session pane has opened itself in this session, so a reload of the mod does not open it again. */
       isPaneAutoOpened: boolean
     }
