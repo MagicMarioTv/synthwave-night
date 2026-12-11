@@ -775,7 +775,7 @@ test('the billboard names the file Claude is editing, then the last one edited',
   on('turn.complete', () => ({ text: 'done' }))
   on('ui.log', () => ({ value: undefined }))
   on('process.run', () => ({ value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository', isStdoutTruncated: false, isStderrTruncated: false } }))
-  expect(await sceneSource($)).toContain('>NO EDITS YET<')
+  expect(await sceneSource($)).toContain('>0 TOOLS SERVED<')
 
   await $.turn.start({ text: 'go', turnId: 't1' } as never)
   await $.tool.call({ tool: 'Edit', file_path: '/src/a&b <x>.ts', old_string: 'a', new_string: 'b' } as never)
@@ -815,4 +815,42 @@ test('the billboard scrolls the shell command while it runs, then goes back to t
   expect(after).not.toContain('class="tick"')
   expect(after).toContain('>NOW EDITING<')
   expect(after).toContain('>app.ts<')
+})
+
+test('while idle the billboard rotates ads from the session, and while busy it does not', async ($, on) => {
+  on('clock.now', () => ({ value: JUN_11 }))
+  on('ui.log', () => ({ value: undefined }))
+  on('process.run', () => ({ value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('turn.start', (_, e) => ({ turnId: (e as { turnId?: string }).turnId ?? 't1' }))
+  on('turn.complete', () => ({ text: 'done' }))
+  on('tool.call', () => ({ result: {} }))
+  let src = await sceneSource($)
+  expect(src).toContain('>0 TOOLS SERVED<')
+  expect(src).not.toContain('>LAST EDIT<')
+  expect(src).not.toContain('FILES EDITED')
+
+  await $.turn.start({ text: 'go', turnId: 't1' } as never)
+  await $.tool.call({ tool: 'Edit', file_path: '/src/app.ts', old_string: 'a', new_string: 'b' } as never)
+  await $.tool.call({ tool: 'Read', file_path: '/src/app.ts' } as never)
+  src = await sceneSource($)
+  expect(src).not.toContain('class="ad"')
+  expect(src).toContain('>NOW EDITING<')
+
+  await $.turn.complete({ answer: 'done', durationMs: 1000, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  src = await sceneSource($)
+  expect(src).toContain('class="ad"')
+  expect(src).toContain('>LAST EDIT<')
+  expect(src).toContain('>app.ts<')
+  expect(src).toContain('>2 TOOLS SERVED<')
+  expect(src).toContain('>1 FILE EDITED<')
+  expect(src).toContain('>SYNTHWAVE FM 88.8<')
+  // At any moment exactly one ad sits inside its own slot of the loop, in order.
+  const loops = [...src.matchAll(/class="ad" style="animation-duration: (\d+)s; animation-delay: -([\d.]+)s"/g)]
+  const period = Number(loops[0]?.[1])
+  const showing = (later: number) =>
+    loops.map(m => (Number(m[2]) + later) % period).flatMap((progress, i) => (progress < 6 ? [i] : []))
+  expect(showing(0).length).toBe(1)
+  const first = showing(0)[0] ?? -1
+  expect(showing(6)).toEqual([(first + 1) % loops.length])
+  expect(showing(12)).toEqual([(first + 2) % loops.length])
 })

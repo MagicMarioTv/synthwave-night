@@ -132,6 +132,8 @@ type SceneExtras = {
   editing: string | null
   /** The shell command the billboard scrolls, or null when none is running. */
   command: string | null
+  /** The ads the billboard rotates while idle, each a small label and a headline; empty while busy. */
+  ads: Ad[]
   /** The seasonal sky to draw, or null for none. */
   season: Season | null
   /** How far the sun has sunk toward the horizon, 0 to 1: how full the context window is. */
@@ -263,6 +265,44 @@ function escapeXml(text: string): string {
 // The billboard: a neon sign on two posts over the right of the skyline, naming the file
 // Claude is editing. While Claude works it reads NOW EDITING and glows; idle it reads
 // LAST EDIT and dims. Before the first edit it says so.
+type Ad = { label: string; headline: string }
+
+const AD_SECONDS = 6
+
+// The billboard's idle ads, built from the session: the last edit first, then the stats.
+function adsFor(stats: { tools: number; files: number; contextPercent: number; file: string | null }): Ad[] {
+  const short = (text: string) => (text.length > 21 ? `${text.slice(0, 8)}…${text.slice(-12)}` : text)
+  const ads: Ad[] = []
+  if (stats.file !== null) {
+    ads.push({ label: 'LAST EDIT', headline: short(stats.file) })
+  }
+  ads.push({ label: 'OPEN 24/7', headline: `${stats.tools} TOOLS SERVED` })
+  if (stats.files > 0) {
+    ads.push({ label: 'FRESH TODAY', headline: `${stats.files} FILE${stats.files === 1 ? '' : 'S'} EDITED` })
+  }
+  ads.push({ label: 'CONTEXT CLUB', headline: `NOW ${stats.contextPercent}% FULL` })
+  ads.push({ label: 'TUNE IN', headline: 'SYNTHWAVE FM 88.8' })
+  ads.push({ label: 'DRIVE SAFE', headline: 'STAY HYDRATED' })
+  return ads
+}
+
+// Every ad is drawn at once and a CSS loop fades each in for its slot, so the rotation never
+// redraws the backdrop. The loop is timed from the clock, like the ticker.
+function adsSvg(p: Palette, x: number, y: number, w: number, ads: Ad[], t: number): string {
+  const n = ads.length
+  const period = n * AD_SECONDS
+  const slot = 100 / n
+  const fade = Math.min(4, slot / 6)
+  const css = `.ad { animation: adcycle linear infinite; opacity: 0; } @keyframes adcycle { 0% { opacity: 0; } ${fade.toFixed(2)}% { opacity: 1; } ${(slot - fade).toFixed(2)}% { opacity: 1; } ${slot.toFixed(2)}% { opacity: 0; } 100% { opacity: 0; } }`
+  const rows = ads
+    .map((ad, i) => `<g class="ad" style="animation-duration: ${period}s; animation-delay: ${phase(t, period, -i * AD_SECONDS)}">
+<text x="${x + w / 2}" y="${y + 20}" text-anchor="middle" font-family="monospace" font-size="11" letter-spacing="3" fill="${p.second}">${escapeXml(ad.label)}</text>
+<text x="${x + w / 2}" y="${y + 46}" text-anchor="middle" font-family="monospace" font-weight="700" font-size="17" fill="${p.accent}">${escapeXml(ad.headline)}</text>
+</g>`)
+    .join('\n')
+  return `<style>${css}</style>\n${rows}`
+}
+
 // One line of a shell command for the ticker: whitespace folded, at most 140 characters.
 function tickerText(command: string): string {
   const flat = command.replace(/\s+/g, ' ').trim()
@@ -283,7 +323,7 @@ function tickerSvg(p: Palette, x: number, y: number, w: number, h: number, comma
 </g></g></g>`
 }
 
-function billboard(p: Palette, file: string | null, isBusy: boolean, command: string | null = null, t = 0): string {
+function billboard(p: Palette, file: string | null, isBusy: boolean, command: string | null = null, t = 0, ads: Ad[] = []): string {
   // Just right of the sun: the backdrop is cropped at the sides on narrow windows, and the
   // session pane covers its right edge, so the sign keeps close to the middle.
   const x = 1110
@@ -292,6 +332,14 @@ function billboard(p: Palette, file: string | null, isBusy: boolean, command: st
   const h = 62
   const name = file === null ? 'NO EDITS YET' : file.length > 21 ? `${file.slice(0, 8)}…${file.slice(-12)}` : file
   const isRunning = command !== null
+  if (!isRunning && !isBusy && ads.length > 0) {
+    return `<g opacity="0.9">
+<rect x="${x + 30}" y="${y + h}" width="5" height="${600 - y - h}" fill="#0a0614"/>
+<rect x="${x + w - 35}" y="${y + h}" width="5" height="${600 - y - h}" fill="#0a0614"/>
+<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="6" fill="#07040e" stroke="${p.accent}" stroke-width="2"/>
+${adsSvg(p, x, y, w, ads, t)}
+</g>`
+  }
   const label = isRunning ? 'NOW RUNNING' : file === null ? 'SYNTHWAVE FM' : isBusy ? 'NOW EDITING' : 'LAST EDIT'
   const glow = isRunning || (isBusy && file !== null)
   return `<g opacity="${glow ? 1 : 0.72}">
@@ -509,7 +557,7 @@ ${season.css}
 <path d="M0 ${HORIZON} L120 540 L230 575 L360 500 L470 560 L560 530 L640 ${HORIZON} Z" fill="${p.mountain}" stroke="${p.peaks[0]}" stroke-width="2" stroke-linejoin="round"/>
 <path d="M960 ${HORIZON} L1050 520 L1150 565 L1260 490 L1380 555 L1480 515 L1600 560 L1600 ${HORIZON} Z" fill="${p.mountain}" stroke="${p.peaks[1]}" stroke-width="2" stroke-linejoin="round"/>
 ${skylineSvg(p, extra.lit)}
-${billboard(p, extra.editing, isBusy, extra.command, extra.t)}
+${billboard(p, extra.editing, isBusy, extra.command, extra.t, extra.ads)}
 <rect y="${HORIZON}" width="1600" height="${900 - HORIZON}" fill="url(#floor)"/>
 <g class="grid fan">${fan.join('')}</g>
 <g class="grid still">${still.join('')}</g>
@@ -2327,10 +2375,15 @@ export const register: Register = on => {
     const sink = await read($, horizon)
     const editing = await read($, editingFile)
     const command = await read($, runningCommand)
+    // The idle ads read the session's figures only while idle, so a busy turn's tool calls
+    // do not redraw the backdrop for them.
+    const ads = busy
+      ? []
+      : adsFor({ tools: await read($, tools), files: lit, contextPercent: Math.round(sink * 100), file: editing === null ? null : baseName(editing) })
     const season = mode === 'off' ? null : mode === 'auto' ? seasonOn(new Date(ms)) : (SEASONS as string[]).includes(mode) ? (mode as Season) : null
     return (
       <Svg
-        source={sceneFor(pal, busy, { speed: busy ? reading : 0, lit, editing: editing === null ? null : baseName(editing), command, season, sink, t: ms / 1000 })}
+        source={sceneFor(pal, busy, { speed: busy ? reading : 0, lit, editing: editing === null ? null : baseName(editing), command, ads, season, sink, t: ms / 1000 })}
         alt={busy ? 'A synthwave sunset: a neon car drives over a rolling grid' : 'A synthwave sunset: a neon car parked on the grid below a striped sun'}
         isInteractive
       />
