@@ -130,14 +130,18 @@ declare module 'claude-code' {
       isArranging: boolean
       /** True when the Files edited section is folded down to its heading. */
       filesCollapsed: boolean
-      /** When the last minute's tool calls came, by clock time, for the speedometer. */
-      callTimes: Shaped<number[]>
       /** Skyline windows lit: the files edited this session. */
       litWindows: number
       /** The seasonal sky: auto (by the calendar), off, or one season held. */
       seasonMode: string
       /** How far the context window is toward auto-compact (or toward full), 0 to 1 in steps of 0.05. */
       horizon: number
+      /** What is left of the five-hour plan window, 0 to 1 in 5% steps; null off a subscription. */
+      fuel: number | null
+      /** How much of the seven-day plan window is used, a whole percent; null off a subscription. */
+      weekly: number | null
+      /** When Claude last called an MCP tool, in clock milliseconds; 0 before the first. */
+      lastMcpAt: number
       /** The file Claude is editing, or last edited this session, by path; null before the first edit. */
       editingFile: string | null
       /** The shell command Claude is running now, or null when none is. */

@@ -125,7 +125,8 @@ const HORIZON = 600
 // What the scene shows beyond the palette and whether Claude works.
 type SceneExtras = {
   /** Tool calls in the last minute, for the speedometer. */
-  speed: number
+  /** How much of the seven-day plan window is used, in percent, or null off a subscription. */
+  weekly: number | null
   /** How many skyline windows are lit: one for each file edited this session. */
   lit: number
   /** The file name the billboard shows, or null before the first edit. */
@@ -134,6 +135,13 @@ type SceneExtras = {
   command: string | null
   /** The ads the billboard rotates while idle, each a small label and a headline; empty while busy. */
   ads: Ad[]
+  /** What is left of the five-hour window, 0 to 1, or null off a subscription. */
+  fuel: number | null
+  /** Seconds since the last MCP tool call, or null when none was recent enough to show. */
+  mcpAgo: number | null
+  /** The local hour as a fraction, 0 to 24, and the moon's age as a fraction of its cycle. */
+  hour: number
+  moonAge: number
   /** The seasonal sky to draw, or null for none. */
   season: Season | null
   /** How far the sun has sunk toward the horizon, 0 to 1: how full the context window is. */
@@ -182,8 +190,14 @@ function seeded(start: number): () => number {
 }
 
 // The speedometer: a neon half-dial left of the car, its needle at tool calls per minute.
-const SPEED_MAX = 30
-function speedometer(p: Palette, speed: number, isBusy: boolean): string {
+// The big dial on the dashboard: how much of the seven-day plan window is used, 0 to 100%.
+// Off a subscription there is no weekly window, and the dial is not drawn.
+function weeklyGauge(p: Palette, used: number | null, isBusy: boolean): string {
+  if (used === null) {
+    return ''
+  }
+  const speed = Math.max(0, Math.min(100, used))
+  const SPEED_MAX = 100
   const cx = 330
   const cy = 812
   const r = 78
@@ -191,13 +205,14 @@ function speedometer(p: Palette, speed: number, isBusy: boolean): string {
     const a = Math.PI + (Math.PI * Math.min(v, SPEED_MAX)) / SPEED_MAX
     return [cx + radius * Math.cos(a), cy + radius * Math.sin(a)]
   }
-  const color = speed >= 20 ? '#ff4d6d' : speed >= 10 ? p.accent : p.second
+  const color = speed >= 80 ? '#ff4d6d' : speed >= 50 ? p.accent : p.second
   const ticks: string[] = []
-  for (let v = 0; v <= SPEED_MAX; v += 5) {
+  for (let v = 0; v <= SPEED_MAX; v += 10) {
+    const isMajor = v % 25 === 0 || v % 50 === 0
     const [x1, y1] = at(v, r - 4)
-    const [x2, y2] = at(v, r - (v % 10 === 0 ? 16 : 10))
-    ticks.push(`<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${p.text[1]}" stroke-width="${v % 10 === 0 ? 2.5 : 1.5}"/>`)
-    if (v % 10 === 0) {
+    const [x2, y2] = at(v, r - (v % 50 === 0 ? 16 : 10))
+    ticks.push(`<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${v >= 80 ? '#ff4d6d' : p.text[1]}" stroke-width="${v % 50 === 0 ? 2.5 : 1.5}"/>`)
+    if (isMajor && v % 50 === 0) {
       const [tx, ty] = at(v, r - 30)
       ticks.push(`<text x="${tx.toFixed(1)}" y="${(ty + 4).toFixed(1)}" text-anchor="middle" font-family="monospace" font-size="12" fill="${p.text[2]}">${v}</text>`)
     }
@@ -205,20 +220,120 @@ function speedometer(p: Palette, speed: number, isBusy: boolean): string {
   const [ex, ey] = at(speed, r)
   const [nx, ny] = at(speed, r - 12)
   const valueArc = speed <= 0 ? '' : `<path d="M${cx - r} ${cy} A${r} ${r} 0 0 1 ${ex.toFixed(1)} ${ey.toFixed(1)}" fill="none" stroke="${color}" stroke-width="7" stroke-linecap="round"/>`
-  return `<g opacity="${isBusy ? 1 : 0.6}">
+  return `<g opacity="${isBusy ? 1 : 0.9}">
 <path d="M${cx - r - 14} ${cy + 26} L${cx - r - 14} ${cy} A${r + 14} ${r + 14} 0 0 1 ${cx + r + 14} ${cy} L${cx + r + 14} ${cy + 26} Z" fill="#07040e" opacity="0.82" stroke="${p.third}" stroke-width="1.5"/>
 <path d="M${cx - r} ${cy} A${r} ${r} 0 0 1 ${cx + r} ${cy}" fill="none" stroke="${p.surfaces[3]}" stroke-width="7" stroke-linecap="round"/>
 ${valueArc}
 ${ticks.join('')}
 <line x1="${cx}" y1="${cy}" x2="${nx.toFixed(1)}" y2="${ny.toFixed(1)}" stroke="${color}" stroke-width="3.5" stroke-linecap="round"/>
 <circle cx="${cx}" cy="${cy}" r="7" fill="${color}"/>
-<text x="${cx}" y="${cy + 21}" text-anchor="middle" font-family="monospace" font-weight="700" font-size="17" fill="${color}">${speed}<tspan font-size="10" font-weight="400" fill="${p.text[2]}"> TOOLS/MIN</tspan></text>
+<text x="${cx}" y="${cy + 21}" text-anchor="middle" font-family="monospace" font-weight="700" font-size="17" fill="${color}">${Math.round(speed)}%<tspan font-size="10" font-weight="400" fill="${p.text[2]}"> WEEKLY</tspan></text>
+</g>`
+}
+
+// The fuel gauge: a small dial above the speedometer. The needle runs from F to E as the
+// five-hour plan window fills, and at 15% or less the low-fuel light blinks.
+function fuelGauge(p: Palette, fuel: number | null, t: number): string {
+  if (fuel === null) {
+    return ''
+  }
+  const cx = 330
+  const cy = 688
+  const r = 40
+  const at = (f: number, radius: number): [number, number] => {
+    const a = Math.PI + Math.PI * Math.min(1, Math.max(0, f))
+    return [cx + radius * Math.cos(a), cy + radius * Math.sin(a)]
+  }
+  const isLow = fuel <= 0.15
+  const color = isLow ? '#ff4d6d' : fuel <= 0.35 ? '#ffb347' : p.second
+  const ticks: string[] = []
+  for (let i = 0; i <= 4; i++) {
+    const [x1, y1] = at(i / 4, r - 3)
+    const [x2, y2] = at(i / 4, r - (i % 2 === 0 ? 11 : 7))
+    ticks.push(`<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${i === 0 ? '#ff4d6d' : p.text[1]}" stroke-width="${i % 2 === 0 ? 2 : 1.2}"/>`)
+  }
+  const [nx, ny] = at(fuel, r - 8)
+  const pump = `<g transform="translate(${cx - 6} ${cy + 6})" fill="${isLow ? '#ffb347' : p.text[2]}"${isLow ? ` class="lowfuel" style="animation-delay: ${phase(t, 1.2)}"` : ''}><rect x="0" y="0" width="8" height="11" rx="1"/><rect x="1.5" y="1.5" width="5" height="3" fill="#07040e"/><path d="M8 3 L11 5 L11 10 L12.5 10" stroke="${isLow ? '#ffb347' : p.text[2]}" stroke-width="1.2" fill="none"/></g>`
+  return `<style>.lowfuel { animation: lowfuel 1.2s steps(1) infinite; } @keyframes lowfuel { 50% { opacity: 0.15; } }</style>
+<g>
+<path d="M${cx - r - 10} ${cy + 22} L${cx - r - 10} ${cy} A${r + 10} ${r + 10} 0 0 1 ${cx + r + 10} ${cy} L${cx + r + 10} ${cy + 22} Z" fill="#07040e" opacity="0.82" stroke="${p.third}" stroke-width="1.5"/>
+<path d="M${cx - r} ${cy} A${r} ${r} 0 0 1 ${cx + r} ${cy}" fill="none" stroke="${p.surfaces[3]}" stroke-width="4" stroke-linecap="round"/>
+${ticks.join('')}
+<text x="${cx - r + 1}" y="${cy + 15}" text-anchor="middle" font-family="monospace" font-weight="700" font-size="10" fill="#ff4d6d">E</text>
+<text x="${cx + r - 1}" y="${cy + 15}" text-anchor="middle" font-family="monospace" font-weight="700" font-size="10" fill="${p.text[1]}">F</text>
+<line x1="${cx}" y1="${cy}" x2="${nx.toFixed(1)}" y2="${ny.toFixed(1)}" stroke="${color}" stroke-width="2.5" stroke-linecap="round"/>
+<circle cx="${cx}" cy="${cy}" r="4" fill="${color}"/>
+${pump}
+</g>`
+}
+
+// The moon's age as a fraction of its cycle, 0 new and 0.5 full, from a known new moon.
+function moonAgeAt(ms: number): number {
+  const synodic = 29.530588853 * 86400000
+  const knownNew = Date.UTC(2000, 0, 6, 18, 14)
+  return ((((ms - knownNew) / synodic) % 1) + 1) % 1
+}
+
+// The moon, at night (6pm to 6am local time): it rises from behind the skyline on the left in
+// the evening, is highest at midnight and sets by morning, lit as its real phase.
+function moonSvg(p: Palette, hour: number, age: number): string {
+  const sinceDusk = (hour - 18 + 24) % 24
+  if (sinceDusk >= 12) {
+    return ''
+  }
+  const progress = sinceDusk / 12
+  const r = 22
+  const cx = Math.round(190 + progress * 210)
+  const cy = Math.round(HORIZON - 40 - Math.sin(Math.PI * progress) * 360)
+  const lit = (1 - Math.cos(2 * Math.PI * age)) / 2
+  const disc = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="#2a1d40" stroke="${p.text[2]}" stroke-opacity="0.35" stroke-width="1"/>`
+  if (lit < 0.02) {
+    return `<g>${disc}</g>`
+  }
+  const isWaxing = age < 0.5
+  const rx = (r * Math.abs(Math.cos(2 * Math.PI * age))).toFixed(2)
+  const isGibbous = lit > 0.5
+  const limb = `A${r} ${r} 0 0 ${isWaxing ? 1 : 0} ${cx} ${cy + r}`
+  const terminator = `A${rx} ${r} 0 0 ${isWaxing === isGibbous ? 1 : 0} ${cx} ${cy - r}`
+  const light = lit > 0.98 ? `<circle cx="${cx}" cy="${cy}" r="${r}" fill="#f4efff"/>` : `<path d="M${cx} ${cy - r} ${limb} ${terminator} Z" fill="#f4efff"/>`
+  return `<g>
+<circle cx="${cx}" cy="${cy}" r="${r + 16}" fill="#f4efff" opacity="${(0.05 + lit * 0.1).toFixed(2)}"/>
+${disc}
+${light}
+</g>`
+}
+
+// The radio tower: a mast on a rooftop at the left of the skyline. Its red light blinks all
+// the time, and rings pulse out from it for a moment each time Claude calls an MCP tool.
+const TOWER_PULSE = 2.4
+function radioTower(p: Palette, t: number, mcpAgo: number | null): string {
+  const roof = skyline().roofs.find(b => b.x <= 300 && b.x + b.w >= 300) ?? skyline().roofs[1] ?? { x: 280, w: 50, top: 500 }
+  const x = roof.x + Math.round(roof.w / 2)
+  const base = roof.top
+  const top = base - 70
+  const lattice: string[] = []
+  for (let y = base; y > top + 10; y -= 12) {
+    const half = 2 + ((y - top) / 70) * 7
+    const nextHalf = 2 + ((y - 12 - top) / 70) * 7
+    lattice.push(`<path d="M${(x - half).toFixed(1)} ${y} L${(x + nextHalf).toFixed(1)} ${y - 12} M${(x + half).toFixed(1)} ${y} L${(x - nextHalf).toFixed(1)} ${y - 12}" stroke="#1a1030" stroke-width="1"/>`)
+  }
+  const pulse = mcpAgo === null
+    ? ''
+    : [0, 0.5].map(lag => `<g transform="translate(${x} ${top})"><circle class="ping" r="30" fill="none" stroke="${p.second}" stroke-width="2" style="animation-delay: -${(mcpAgo - lag).toFixed(2)}s"/></g>`).join('')
+  return `<style>.beacon { animation: beacon 1.6s steps(1) infinite; } @keyframes beacon { 50% { opacity: 0.2; } } .ping { animation: ping ${TOWER_PULSE - 0.5}s ease-out 1 both; transform: scale(0.1); opacity: 0; } @keyframes ping { from { transform: scale(0.1); opacity: 1; } to { transform: scale(1.6); opacity: 0; } }</style>
+<g>
+<path d="M${x - 9} ${base} L${x - 2} ${top} L${x + 2} ${top} L${x + 9} ${base} Z" fill="#0a0614"/>
+${lattice.join('')}
+<line x1="${x}" y1="${top}" x2="${x}" y2="${top - 14}" stroke="#0a0614" stroke-width="2"/>
+${pulse}
+<circle class="beacon" cx="${x}" cy="${top - 15}" r="3.5" fill="#ff2a4d" style="animation-delay: ${phase(t, 1.6)}"/>
+<circle cx="${x}" cy="${top - 15}" r="9" fill="#ff2a4d" opacity="${mcpAgo === null ? 0.12 : 0.3}"/>
 </g>`
 }
 
 // The skyline: buildings along the horizon, low where the sun sets. Their windows light
 // one by one, in a fixed scattered order, as Claude edits files.
-type Skyline = { buildings: string; windows: { x: number; y: number }[] }
+type Skyline = { buildings: string; windows: { x: number; y: number }[]; roofs: { x: number; w: number; top: number }[] }
 let SKYLINE: Skyline | undefined
 function skyline(): Skyline {
   if (SKYLINE !== undefined) {
@@ -227,6 +342,7 @@ function skyline(): Skyline {
   const rand = seeded(41)
   const parts: string[] = []
   const windows: { x: number; y: number }[] = []
+  const roofs: { x: number; w: number; top: number }[] = []
   let x = 150
   while (x < 1430) {
     const w = 44 + Math.round(rand() * 40)
@@ -234,6 +350,7 @@ function skyline(): Skyline {
     const h = isCenter ? 26 + Math.round(rand() * 22) : 50 + Math.round(rand() * 85)
     const top = HORIZON - h
     parts.push(`<rect x="${x}" y="${top}" width="${w}" height="${h}" fill="#0a0614"/>`)
+    roofs.push({ x, w, top })
     if (!isCenter && rand() < 0.35) {
       parts.push(`<rect x="${x + Math.round(w / 2) - 1}" y="${top - 16}" width="2" height="16" fill="#0a0614"/>`)
     }
@@ -254,7 +371,7 @@ function skyline(): Skyline {
       windows[j] = a
     }
   }
-  SKYLINE = { buildings: parts.join(''), windows }
+  SKYLINE = { buildings: parts.join(''), windows, roofs }
   return SKYLINE
 }
 
@@ -276,7 +393,7 @@ function adsFor(stats: { tools: number; files: number; contextPercent: number; f
   if (stats.file !== null) {
     ads.push({ label: 'LAST EDIT', headline: short(stats.file) })
   }
-  ads.push({ label: 'OPEN 24/7', headline: `${stats.tools} TOOLS SERVED` })
+  ads.push({ label: 'OPEN 24/7', headline: `${stats.tools} TOOL${stats.tools === 1 ? '' : 'S'} SERVED` })
   if (stats.files > 0) {
     ads.push({ label: 'FRESH TODAY', headline: `${stats.files} FILE${stats.files === 1 ? '' : 'S'} EDITED` })
   }
@@ -554,16 +671,19 @@ ${season.css}
 <circle class="sunglow" cx="800" cy="500" r="330" fill="url(#glow)"/>
 </g>
 <circle cx="800" cy="${460 + Math.round(extra.sink * 250)}" r="200" fill="url(#sun)" mask="url(#cut)" opacity="${(1 - extra.sink * 0.15).toFixed(2)}"/>
+${moonSvg(p, extra.hour, extra.moonAge)}
 <path d="M0 ${HORIZON} L120 540 L230 575 L360 500 L470 560 L560 530 L640 ${HORIZON} Z" fill="${p.mountain}" stroke="${p.peaks[0]}" stroke-width="2" stroke-linejoin="round"/>
 <path d="M960 ${HORIZON} L1050 520 L1150 565 L1260 490 L1380 555 L1480 515 L1600 560 L1600 ${HORIZON} Z" fill="${p.mountain}" stroke="${p.peaks[1]}" stroke-width="2" stroke-linejoin="round"/>
 ${skylineSvg(p, extra.lit)}
+${radioTower(p, extra.t, extra.mcpAgo)}
 ${billboard(p, extra.editing, isBusy, extra.command, extra.t, extra.ads)}
 <rect y="${HORIZON}" width="1600" height="${900 - HORIZON}" fill="url(#floor)"/>
 <g class="grid fan">${fan.join('')}</g>
 <g class="grid still">${still.join('')}</g>
 ${isBusy ? `<g class="grid">${rolling.join('')}</g>` : ''}
 <line x1="0" y1="${HORIZON}" x2="1600" y2="${HORIZON}" stroke="${extra.sink >= 0.85 ? '#ff4d6d' : p.horizon}" stroke-width="${extra.sink >= 0.85 ? 3.5 : 2.5}"/>
-${speedometer(p, extra.speed, isBusy)}
+${weeklyGauge(p, extra.weekly, isBusy)}
+${fuelGauge(p, extra.fuel, extra.t)}
 ${car}
 ${season.svg}
 </svg>`
@@ -575,7 +695,6 @@ function sceneFor(p: Palette, isBusy: boolean, x: SceneExtras): string {
 }
 
 // Session state, kept across reloads of the mod.
-const callTimes = atom({ plugin: 'synthwave-night', key: 'callTimes' } as const, [] as number[], { shape: 'calls-1' })
 const litWindows = atom({ plugin: 'synthwave-night', key: 'litWindows' } as const, 0)
 const seasonMode = atom({ plugin: 'synthwave-night', key: 'seasonMode' } as const, 'auto')
 const SEASON_STORE = 'season'
@@ -596,6 +715,33 @@ async function withTicker<T>($: EngineInterface, command: string, run: () => Pro
 }
 // The context horizon: how far the sun has sunk, by how full the context window is.
 const horizon = atom({ plugin: 'synthwave-night', key: 'horizon' } as const, 0)
+// The fuel gauge: what is left of the five-hour plan window, in 5% steps.
+const fuel = atom({ plugin: 'synthwave-night', key: 'fuel' } as const, null)
+// The radio tower's pulse: when Claude last called an MCP tool.
+const lastMcpAt = atom({ plugin: 'synthwave-night', key: 'lastMcpAt' } as const, 0)
+// The dashboard's big dial: how much of the seven-day plan window is used.
+const weekly = atom({ plugin: 'synthwave-night', key: 'weekly' } as const, null)
+
+// What is left of the five-hour window, in 5% steps, or null when there is none (an API key).
+function fuelOf(limits: readonly { kind: string; percentUsed: number }[]): number | null {
+  const window = limits.find(r => r.kind.startsWith('five_hour'))
+  return window === undefined ? null : Math.round(Math.min(100, Math.max(0, 100 - window.percentUsed)) / 5) / 20
+}
+
+async function setFuel($: EngineInterface, limits: readonly { kind: string; percentUsed: number }[]): Promise<void> {
+  if (limits.length === 0) {
+    return
+  }
+  const level = fuelOf(limits)
+  if ((await read($, fuel)) !== level) {
+    await update($, fuel, () => level)
+  }
+  const week = limits.find(r => r.kind.startsWith('seven_day'))
+  const used = week === undefined ? null : Math.round(week.percentUsed)
+  if ((await read($, weekly)) !== used) {
+    await update($, weekly, () => used)
+  }
+}
 const startedAt = atom({ plugin: 'synthwave-night', key: 'startedAt' } as const, null)
 const now = atom({ plugin: 'synthwave-night', key: 'now' } as const, 0)
 const tools = atom({ plugin: 'synthwave-night', key: 'tools' } as const, 0)
@@ -683,19 +829,6 @@ function baseName(path: string): string {
 
 function formatSeconds(s: number): string {
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`
-}
-
-// The speedometer's reading is how many tool calls the last minute holds. A call adds
-// one; the clock's tick drops those older than a minute, writing only when some go.
-async function measureSpeed($: EngineInterface, isCall: boolean): Promise<void> {
-  const t = await $.clock.now()
-  if (!isCall) {
-    const list = await read($, callTimes)
-    if (list.every(at => t - at < 60000)) {
-      return
-    }
-  }
-  await update($, callTimes, list => [...list.filter(at => t - at < 60000), ...(isCall ? [t] : [])].slice(-200))
 }
 
 // Lights a skyline window for each file edited, written only when the count changes.
@@ -859,6 +992,7 @@ async function refreshSnapshot($: EngineInterface): Promise<void> {
     rateLimits: usage.rateLimits.map(r => ({ kind: r.kind, percentUsed: r.percentUsed, resetsAt: r.resetsAt ?? null })),
   }
   await update($, snapshot, () => snap)
+  await setFuel($, usage.rateLimits)
   // The sun sinks toward the horizon as context fills: measured against the auto-compact
   // point when there is one, else the whole window. Kept in 5% steps so the scene redraws rarely.
   if (tokens !== null) {
@@ -1510,9 +1644,6 @@ export const register: Register = on => {
     $.clock.every(10000, async () => {
       const t = await $.clock.now()
       await update($, now, () => t)
-      if (await read($, isWorking)) {
-        await measureSpeed($, false)
-      }
     })
     const keptSeason = await $.store.get(SEASON_STORE).catch(() => undefined)
     await update($, seasonMode, () => (typeof keptSeason === 'string' ? keptSeason : 'auto'))
@@ -1555,7 +1686,8 @@ export const register: Register = on => {
   })
 
   // Keep the context and usage figures live between full refreshes.
-  on('session.measure', ($, e, next) => {
+  on('session.measure', async ($, e, next) => {
+    await setFuel($, e.rateLimits).catch(() => undefined)
     update($, snapshot, snap => {
       if (snap === null) {
         return snap
@@ -1645,7 +1777,6 @@ export const register: Register = on => {
         const seconds = Math.max(0, Math.round((t - began) / 1000))
         await update($, stats, s => ({ ...s, turns: [...s.turns, seconds].slice(-30) }))
         await update($, turnStartedAt, () => null)
-        await update($, callTimes, () => [])
       }
       await refreshSnapshot($).catch(error => $.ui.log(`snapshot: ${String(error)}`))
       refreshGit($).catch(error => $.ui.log(`git: ${String(error)}`))
@@ -1667,7 +1798,9 @@ export const register: Register = on => {
         .then(current => (current === path ? undefined : update($, editingFile, () => path)))
         .catch(() => undefined)
     }
-    measureSpeed($, true).catch(() => undefined)
+    if (label === 'MCP') {
+      $.clock.now().then(ms => update($, lastMcpAt, () => ms)).catch(() => undefined)
+    }
     return next(e)
   })
 
@@ -2368,13 +2501,19 @@ export const register: Register = on => {
     const { Svg } = $.ui.resolve(e)
     const busy = await read($, isWorking)
     const pal = paletteFor(await read($, palette))
-    const reading = (await read($, callTimes)).length
+    const weekUsed = await read($, weekly)
     const lit = await read($, litWindows)
     const mode = await read($, seasonMode)
     const ms = await $.clock.now()
     const sink = await read($, horizon)
     const editing = await read($, editingFile)
     const command = await read($, runningCommand)
+    const fuelLeft = await read($, fuel)
+    const mcpAt = await read($, lastMcpAt)
+    const mcpAgo = mcpAt > 0 && ms - mcpAt < TOWER_PULSE * 1000 ? (ms - mcpAt) / 1000 : null
+    const local = new Date(ms)
+    // The hour in 15-minute steps, so the moon moves only a little at each redraw.
+    const hour = local.getHours() + Math.floor(local.getMinutes() / 15) / 4
     // The idle ads read the session's figures only while idle, so a busy turn's tool calls
     // do not redraw the backdrop for them.
     const ads = busy
@@ -2383,7 +2522,7 @@ export const register: Register = on => {
     const season = mode === 'off' ? null : mode === 'auto' ? seasonOn(new Date(ms)) : (SEASONS as string[]).includes(mode) ? (mode as Season) : null
     return (
       <Svg
-        source={sceneFor(pal, busy, { speed: busy ? reading : 0, lit, editing: editing === null ? null : baseName(editing), command, ads, season, sink, t: ms / 1000 })}
+        source={sceneFor(pal, busy, { weekly: weekUsed, lit, editing: editing === null ? null : baseName(editing), command, ads, fuel: fuelLeft, mcpAgo, hour, moonAge: Math.round(moonAgeAt(ms) * 100) / 100, season, sink, t: ms / 1000 })}
         alt={busy ? 'A synthwave sunset: a neon car drives over a rolling grid' : 'A synthwave sunset: a neon car parked on the grid below a striped sun'}
         isInteractive
       />

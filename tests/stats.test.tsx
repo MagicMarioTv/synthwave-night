@@ -552,24 +552,35 @@ async function sceneSource($: { ui: { mount: (x: never) => Promise<{ find: (q: o
   return String(svg?.props.source ?? '')
 }
 
-test('the speedometer reads tool calls in the last minute while Claude works, and rests after', async ($, on) => {
-  let clock = JUN_11
-  on('clock.now', () => ({ value: clock }))
-  on('tool.call', () => ({ result: {} }))
-  on('turn.start', (_, e) => ({ turnId: (e as { turnId?: string }).turnId ?? 't1' }))
-  on('turn.complete', () => ({ text: 'done' }))
+test('the dashboard dial reads the seven-day plan limit, and is gone off a subscription', async ($, on) => {
+  let limits: { kind: string; percentUsed: number }[] = [
+    { kind: 'five_hour', percentUsed: 12 },
+    { kind: 'seven_day', percentUsed: 51.4 },
+  ]
+  on('clock.now', () => ({ value: JUN_11 }))
   on('ui.log', () => ({ value: undefined }))
+  on('command.register', () => ({ value: { command: 'x' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
   on('process.run', () => ({ value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository', isStdoutTruncated: false, isStderrTruncated: false } }))
-  await $.turn.start({ text: 'go', turnId: 't1' } as never)
-  for (let i = 0; i < 4; i++) {
-    await $.tool.call({ tool: 'Bash', command: 'ls' })
-  }
-  expect(await sceneSource($)).toContain('>4<tspan')
-  clock += 61000
-  await $.tool.call({ tool: 'Bash', command: 'ls' })
-  expect(await sceneSource($)).toContain('>1<tspan')
-  await $.turn.complete({ answer: 'done', durationMs: 1000, isAborted: false, turnId: 't1', reason: 'answer' } as never)
-  expect(await sceneSource($)).toContain('>0<tspan')
+  on('session.measure', () => ({ changed: [] }))
+  on('session.usage', () => ({ value: { startedAt: 0, rateLimits: limits, cost: { usd: 1 }, context: { tokens: 1000, window: 400000 } } }))
+  const open = () => $.command.run({ command: 'synthwave-stats', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+  expect(await sceneSource($)).not.toContain(' WEEKLY</tspan>')
+  await open()
+  let src = await sceneSource($)
+  expect(src).toContain('>51%<tspan')
+  expect(src).not.toContain('TOOLS/MIN')
+  limits = [
+    { kind: 'five_hour', percentUsed: 12 },
+    { kind: 'seven_day', percentUsed: 86 },
+  ]
+  await open()
+  src = await sceneSource($)
+  expect(src).toContain('>86%<tspan')
+  expect(src).toContain('stroke="#ff4d6d" stroke-width="3.5"')
+  // Live readings between refreshes move the dial too.
+  await $.session.measure({ context: { tokens: 1000, window: 400000 }, rateLimits: [{ kind: 'seven_day', percentUsed: 90 }] } as never)
+  expect(await sceneSource($)).toContain('>90%<tspan')
 })
 
 test('the skyline lights a window for each file edited', async ($, on) => {
@@ -853,4 +864,63 @@ test('while idle the billboard rotates ads from the session, and while busy it d
   const first = showing(0)[0] ?? -1
   expect(showing(6)).toEqual([(first + 1) % loops.length])
   expect(showing(12)).toEqual([(first + 2) % loops.length])
+})
+
+test('the fuel gauge drains with the five-hour window and blinks its low-fuel light near the end', async ($, on) => {
+  let used = 40
+  on('clock.now', () => ({ value: JUN_11 }))
+  on('ui.log', () => ({ value: undefined }))
+  on('command.register', () => ({ value: { command: 'x' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('process.run', () => ({ value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('session.usage', () => ({
+    value: { startedAt: 0, rateLimits: [{ kind: 'five_hour', percentUsed: used }], cost: { usd: 1 }, context: { tokens: 1000, window: 400000 } },
+  }))
+  const open = () => $.command.run({ command: 'synthwave-stats', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+  expect(await sceneSource($)).not.toContain('>E</text>')
+  await open()
+  let src = await sceneSource($)
+  expect(src).toContain('>E</text>')
+  expect(src).not.toContain('class="lowfuel"')
+  used = 90
+  await open()
+  src = await sceneSource($)
+  expect(src).toContain('class="lowfuel"')
+})
+
+test('the moon shows its real phase at night and is gone by day', async ($, on) => {
+  let when = new Date(2024, 0, 25, 23, 0).getTime()
+  on('clock.now', () => ({ value: when }))
+  on('ui.log', () => ({ value: undefined }))
+  // Full moon on 25 January 2024: the whole disc is lit.
+  expect(await sceneSource($)).toMatch(/<circle cx="\d+" cy="\d+" r="22" fill="#f4efff"\/>/)
+  // New moon on 11 January 2024: only the dark disc.
+  when = new Date(2024, 0, 11, 22, 0).getTime()
+  let src = await sceneSource($)
+  expect(src).toContain('r="22" fill="#2a1d40"')
+  expect(src).not.toMatch(/r="22" fill="#f4efff"|<path d="M\d+ \d+ A22 22[^"]*" fill="#f4efff"/)
+  // First quarter on 18 January 2024: half lit, drawn as a path.
+  when = new Date(2024, 0, 18, 21, 0).getTime()
+  expect(await sceneSource($)).toMatch(/<path d="M\d+ \d+ A22 22 0 0 1 [^"]*" fill="#f4efff"\/>/)
+  // Noon: no moon.
+  when = new Date(2024, 0, 25, 12, 0).getTime()
+  expect(await sceneSource($)).not.toContain('#2a1d40')
+})
+
+test('the radio tower blinks always and pulses for a moment after an MCP call', async ($, on) => {
+  let when = JUN_11
+  on('clock.now', () => ({ value: when }))
+  on('ui.log', () => ({ value: undefined }))
+  on('process.run', () => ({ value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('tool.call', () => ({ result: {} }))
+  let src = await sceneSource($)
+  expect(src).toContain('class="beacon"')
+  expect(src).not.toContain('class="ping"')
+  await $.tool.call({ tool: 'mcp__weather__forecast', city: 'x' } as never)
+  when = JUN_11 + 500
+  src = await sceneSource($)
+  expect(src).toContain('class="ping"')
+  expect(src).toContain('animation-delay: -0.50s')
+  when = JUN_11 + 5000
+  expect(await sceneSource($)).not.toContain('class="ping"')
 })
