@@ -141,6 +141,8 @@ type SceneExtras = {
   mcpAgo: number | null
   /** True while a web search or fetch runs: the satellite crosses the sky. */
   isOnline: boolean
+  /** Seconds since a turn ended with its tests passing, while the aurora still shows; else null. */
+  auroraAgo: number | null
   /** The local hour as a fraction, 0 to 24, and the moon's age as a fraction of its cycle. */
   hour: number
   moonAge: number
@@ -395,6 +397,35 @@ function guestsSvg(p: Palette, t: number): string {
   return `<defs><linearGradient id="comettail" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="${p.second}" stop-opacity="0.9"/><stop offset="1" stop-color="${p.accent}" stop-opacity="0"/></linearGradient></defs>
 <style>${css.join(' ')}</style>
 ${shapes.join('\n')}`
+}
+
+// The northern lights: after a turn that ends with its tests passing, neon ribbons ripple
+// over the sky for a minute and a half, then fade. The fade is timed from when the turn ended,
+// so a redraw meanwhile carries on from where it was, and the next redraw after it drops them.
+const AURORA_SECONDS = 90
+function auroraSvg(p: Palette, ago: number, t: number): string {
+  const ribbons = [
+    { y: 120, amp: 26, color: '#39ff88', second: p.second, period: 9, offset: 0, height: 120 },
+    { y: 165, amp: 34, color: p.second, second: p.third, period: 12, offset: 3, height: 140 },
+    { y: 95, amp: 20, color: p.third, second: p.accent, period: 15, offset: 7, height: 100 },
+  ]
+  const wave = (y: number, amp: number, shift: number) => {
+    const points: string[] = []
+    for (let x = -200; x <= 1800; x += 100) {
+      points.push(`${x} ${(y + Math.sin((x + shift) / 170) * amp + Math.sin((x + shift) / 61) * amp * 0.3).toFixed(1)}`)
+    }
+    return points
+  }
+  const shapes = ribbons.map((r, i) => {
+    const top = wave(r.y, r.amp, i * 230)
+    const bottom = wave(r.y + r.height, r.amp * 0.6, i * 230 + 90).reverse()
+    return `<linearGradient id="aurora${i}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${r.second}" stop-opacity="0"/><stop offset="0.35" stop-color="${r.color}" stop-opacity="0.55"/><stop offset="1" stop-color="${r.color}" stop-opacity="0"/></linearGradient>
+<g class="ripple" style="animation-duration: ${r.period}s; animation-delay: ${phase(t, r.period, r.offset)}"><path d="M${top.join(' L')} L${bottom.join(' L')} Z" fill="url(#aurora${i})"/></g>`
+  })
+  return `<style>.aurora { animation: aurora ${AURORA_SECONDS}s linear 1 both; } @keyframes aurora { 0% { opacity: 0; } 10% { opacity: 1; } 75% { opacity: 1; } 100% { opacity: 0; } } .ripple { animation: ripple ease-in-out infinite alternate; } @keyframes ripple { from { transform: translate(-90px, 0px) skewX(-6deg); } to { transform: translate(90px, 8px) skewX(6deg); } }</style>
+<g class="aurora" style="animation-delay: -${ago.toFixed(2)}s">
+${shapes.join('\n')}
+</g>`
 }
 
 function radioTower(p: Palette, t: number, mcpAgo: number | null): string {
@@ -758,6 +789,7 @@ ${season.css}
 </style>
 <rect width="1600" height="900" fill="url(#sky)"/>
 <g>${stars.join('')}</g>
+${extra.auroraAgo === null ? '' : auroraSvg(p, extra.auroraAgo, extra.t)}
 ${guestsSvg(p, extra.t)}
 ${extra.isOnline ? satellite(p, extra.t) : ''}
 <g transform="translate(0 ${Math.round(extra.sink * 250)})" opacity="${(1 - extra.sink * 0.25).toFixed(2)}">
@@ -798,6 +830,28 @@ const runningCommand = atom({ plugin: 'synthwave-night', key: 'runningCommand' }
 
 // Runs a shell call with its command on the billboard, and takes it down when the call ends,
 // unless another command has taken its place meanwhile.
+// The aurora: how the last test command of this turn went, and when one last ended passing.
+const turnTests = atom({ plugin: 'synthwave-night', key: 'turnTests' } as const, 'none' as 'none' | 'pass' | 'fail')
+const auroraAt = atom({ plugin: 'synthwave-night', key: 'auroraAt' } as const, 0)
+
+// A shell command that runs a test suite, by the usual runners.
+const TEST_COMMAND = /\b(npm|pnpm|yarn|bun)\s+(run\s+)?test\b|\b(pytest|jest|vitest|mocha|rspec|phpunit|ctest|tox)\b|\b(cargo|go|dotnet|mvn|gradle|gradlew|deno|make|plugin)\s+test\b/i
+
+// Records how a test command went: it passed when it ran to the end without an error and no
+// test failure was found in its output. A test command left running in the background says
+// nothing yet, and is skipped.
+async function recordTestRun($: EngineInterface, command: string, ran: ToolCallResult): Promise<void> {
+  if (!TEST_COMMAND.test(command) || ran.deny !== undefined) {
+    return
+  }
+  const result = ran.result as { interrupted?: boolean; backgroundTaskId?: unknown; hiddenRunFailure?: unknown } | undefined
+  if (typeof result?.backgroundTaskId === 'string') {
+    return
+  }
+  const passed = ran.isError !== true && result?.interrupted !== true && result?.hiddenRunFailure === undefined
+  await update($, turnTests, () => (passed ? 'pass' : 'fail'))
+}
+
 // The satellite's count of web searches and fetches running now.
 const webCalls = atom({ plugin: 'synthwave-night', key: 'webCalls' } as const, 0)
 
@@ -1868,6 +1922,7 @@ export const register: Register = on => {
       await update($, isWorking, () => true)
       const t = await $.clock.now()
       await update($, turnStartedAt, () => t)
+      await update($, turnTests, () => 'none')
     }
     return next(e)
   })
@@ -1878,6 +1933,11 @@ export const register: Register = on => {
       await update($, runningCommand, () => null)
       await update($, webCalls, () => 0)
       const t = await $.clock.now()
+      // A turn that ends with its last test run passing lights the aurora.
+      if ((await read($, turnTests)) === 'pass') {
+        await update($, auroraAt, () => t)
+      }
+      await update($, turnTests, () => 'none')
       await update($, now, () => t)
       const began = await read($, turnStartedAt)
       if (began !== null) {
@@ -1916,12 +1976,14 @@ export const register: Register = on => {
 
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const ran = await withTicker($, e.command, () => next(e))
+    await recordTestRun($, e.command, ran).catch(() => undefined)
     trackShell($, e.command, e.description, ran).catch(error => $.ui.log(`background: ${String(error)}`))
     return ran
   })
 
   on('tool.call', { tool: 'PowerShell' }, async ($, e, next) => {
     const ran = await withTicker($, e.command, () => next(e))
+    await recordTestRun($, e.command, ran).catch(() => undefined)
     trackShell($, e.command, e.description, ran).catch(error => $.ui.log(`background: ${String(error)}`))
     return ran
   })
@@ -2620,6 +2682,8 @@ export const register: Register = on => {
     const command = await read($, runningCommand)
     const fuelLeft = await read($, fuel)
     const isOnline = (await read($, webCalls)) > 0
+    const auroraEnded = await read($, auroraAt)
+    const auroraAgo = auroraEnded > 0 && ms - auroraEnded < AURORA_SECONDS * 1000 ? (ms - auroraEnded) / 1000 : null
     const mcpAt = await read($, lastMcpAt)
     const mcpAgo = mcpAt > 0 && ms - mcpAt < TOWER_PULSE * 1000 ? (ms - mcpAt) / 1000 : null
     const local = new Date(ms)
@@ -2633,7 +2697,7 @@ export const register: Register = on => {
     const season = mode === 'off' ? null : mode === 'auto' ? seasonOn(new Date(ms)) : (SEASONS as string[]).includes(mode) ? (mode as Season) : null
     return (
       <Svg
-        source={sceneFor(pal, busy, { weekly: weekUsed, lit, editing: editing === null ? null : baseName(editing), command, ads, fuel: fuelLeft, mcpAgo, isOnline, hour, moonAge: Math.round(moonAgeAt(ms) * 100) / 100, season, sink, t: ms / 1000 })}
+        source={sceneFor(pal, busy, { weekly: weekUsed, lit, editing: editing === null ? null : baseName(editing), command, ads, fuel: fuelLeft, mcpAgo, isOnline, auroraAgo, hour, moonAge: Math.round(moonAgeAt(ms) * 100) / 100, season, sink, t: ms / 1000 })}
         alt={busy ? 'A synthwave sunset: a neon car drives over a rolling grid' : 'A synthwave sunset: a neon car parked on the grid below a striped sun'}
         isInteractive
       />

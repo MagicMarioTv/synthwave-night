@@ -963,3 +963,53 @@ test('guest stars keep a rare schedule from the clock: a few seconds in view, th
   when = JUN_11 + 10000
   expect(delay(await sceneSource($))).toBe((before + 10) % (13 * 60))
 })
+
+test('the aurora ripples after a turn whose last test run passed, and not after a failing one', async ($, on) => {
+  let when = JUN_11
+  let failing = false
+  on('clock.now', () => ({ value: when }))
+  on('ui.log', () => ({ value: undefined }))
+  on('process.run', () => ({ value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('turn.start', (_, e) => ({ turnId: (e as { turnId?: string }).turnId ?? 't1' }))
+  on('turn.complete', () => ({ text: 'done' }))
+  on('tool.call', (_, e) => {
+    const command = (e as { command?: string }).command ?? ''
+    const isTest = command.includes('test')
+    return failing && isTest
+      ? { result: { stdout: '', stderr: '2 failed', interrupted: false }, isError: true }
+      : { result: { stdout: 'ok', stderr: '', interrupted: false } }
+  })
+  const turn = async (id: string, commands: string[]) => {
+    await $.turn.start({ text: 'go', turnId: id } as never)
+    for (const command of commands) {
+      await $.tool.call({ tool: 'Bash', command } as never)
+    }
+    await $.turn.complete({ answer: 'done', durationMs: 1000, isAborted: false, turnId: id, reason: 'answer' } as never)
+  }
+
+  // No tests run: no aurora.
+  await turn('t1', ['ls'])
+  expect(await sceneSource($)).not.toContain('class="aurora"')
+
+  // A failing run, then a fix and a passing run: the last run passed, so the aurora shows.
+  failing = true
+  await $.turn.start({ text: 'go', turnId: 't2' } as never)
+  await $.tool.call({ tool: 'Bash', command: 'npm test' } as never)
+  failing = false
+  await $.tool.call({ tool: 'Bash', command: 'npm test' } as never)
+  await $.turn.complete({ answer: 'done', durationMs: 1000, isAborted: false, turnId: 't2', reason: 'answer' } as never)
+  let src = await sceneSource($)
+  expect(src).toContain('class="aurora"')
+  expect(src).toContain('class="aurora" style="animation-delay: -0.00s"')
+
+  // Thirty seconds on it is still fading in its own time; after ninety it is gone.
+  when = JUN_11 + 30000
+  expect(await sceneSource($)).toContain('class="aurora" style="animation-delay: -30.00s"')
+  when = JUN_11 + 91000
+  expect(await sceneSource($)).not.toContain('class="aurora"')
+
+  // A turn whose last test run fails does not light it.
+  failing = true
+  await turn('t3', ['pytest -q'])
+  expect(await sceneSource($)).not.toContain('class="aurora"')
+})

@@ -144,6 +144,10 @@ declare module 'claude-code' {
       lastMcpAt: number
       /** How many web searches and fetches are running now, for the satellite. */
       webCalls: number
+      /** How the last test command of the turn running now went: none yet, passed or failed. */
+      turnTests: 'none' | 'pass' | 'fail'
+      /** When the last turn that ended with its tests passing ended, in clock milliseconds; 0 before one. */
+      auroraAt: number
       /** The file Claude is editing, or last edited this session, by path; null before the first edit. */
       editingFile: string | null
       /** The shell command Claude is running now, or null when none is. */
