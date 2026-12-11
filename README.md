@@ -12,12 +12,12 @@ A Claude Code theme mod with neon pink and cyan on deep purple, set against an a
 - **Messages:** your messages sit in pink-outlined bubbles and Claude's replies in cyan-outlined bubbles, both with a soft neon glow.
 - **Status band:** a row above the prompt with an equalizer that bounces while Claude works, a session timer, a count of tool calls, a working or idle indicator with the turn's time, and the session's repository with its branch, or its worktree when the session runs in one. In the desktop app the band has a mood light: a glowing border that warms from cyan through violet and pink to red as a turn runs longer.
 - **Tool tags:** each tool call gets a neon tag by type: EDIT in pink, SHELL in cyan, READ in violet, WEB in amber, AGENT in mint and MCP in blue. A tag shows `···` while the call runs and turns red with `✕` if it fails.
-- **Session pane:** type `/synthwave-stats` to open a side pane with these sections:
+- **Session pane:** opens beside the chat by itself when a session starts (once per session, without taking the keyboard), and `/synthwave-stats` opens it any time. Its sections:
   - **Palette:** a swatch for each palette. Click one to switch.
   - **Background:** the running background shells, subagents, monitors and workflows. Click one to see how long it has run and its whole command.
   - **Git:** the branch with its upstream and how many commits are ahead and behind, lines added and removed, and the changed files with their status. Click a file to see its diff: the first 8 lines, with a caret to show the rest or show less. The caret on the GIT heading folds the whole section away, and the choice is kept for new sessions.
   - **Context:** how full the context window is, with a breakdown by category.
-  - **Usage:** cost and rate limits.
+  - **Usage:** cost and rate limits. On a Pro or Max plan the cost line reads "Included in your plan". Once a five-hour or weekly window is full, it shows an estimate of the extra usage spent since, and keeps that figure after the window resets. A session billed through an API key shows its estimated API cost instead. The figures are estimates at list prices; your account's usage page has the actual charges.
   - **Connectors:** your MCP servers grouped as connected, connecting, to reconnect, failed and disabled. Click a group to open a popup card with each connector's logo, name and status. Plugin servers that duplicate a connector you already have connected get a group of their own, so they don't look broken.
   - **Memory & tools:** counts of memory files, skills, MCP tools and agents.
   - **Tool calls:** a neon chart of tool calls by type.

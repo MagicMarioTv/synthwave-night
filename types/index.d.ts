@@ -59,6 +59,16 @@ export type SessionSnapshot = {
   mcpTools: number
   agents: number
   costUsd: number | null
+  /** True once the session has shown it runs on a Claude subscription (Pro or Max): its
+   * usage then counts against the plan's limits, not dollars on a card. */
+  isSubscription?: boolean
+  /** The session's cost estimate when a plan window last filled up, while it stays full;
+   * null when no window is full. What the session adds past it is extra usage. */
+  extraFrom?: number | null
+  /** The cost estimate at the last reading taken while a plan window was full. */
+  extraTo?: number | null
+  /** Extra usage from earlier full windows this session, in estimated US dollars. */
+  extraUsd?: number
   rateLimits: { kind: string; percentUsed: number; resetsAt: string | null }[]
 }
 
@@ -128,6 +138,8 @@ declare module 'claude-code' {
       seasonMode: string
       /** How far the context window is toward auto-compact (or toward full), 0 to 1 in steps of 0.05. */
       horizon: number
+      /** True once the session pane has opened itself in this session, so a reload of the mod does not open it again. */
+      isPaneAutoOpened: boolean
     }
   }
 }

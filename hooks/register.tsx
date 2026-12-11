@@ -532,6 +532,9 @@ function tagFor(tool: string): Tag | undefined {
 
 // The stats pane.
 const PANE = 'synthwave-stats'
+// Whether the pane has opened itself this session: it opens once as a session starts, and a
+// reload of the mod (which runs session.start again) leaves it as the person left it.
+const isPaneAutoOpened = atom({ plugin: 'synthwave-night', key: 'isPaneAutoOpened' } as const, false)
 const PANE_TITLE = 'Synthwave session'
 const TAG_ORDER: readonly Tag[] = [
   { label: 'EDIT', color: '#ff3ea5' },
@@ -679,6 +682,48 @@ function percentOf(part: number, whole: number): string {
   return whole <= 0 ? '0%' : `${((part / whole) * 100).toFixed(1)}%`
 }
 
+// A subscription (Pro or Max) reports its five-hour and weekly windows; a session billed
+// through an API key reports none, and a gateway reports its own spend limit instead.
+function isPlanLimits(limits: readonly { kind: string }[]): boolean {
+  return limits.some(r => r.kind.startsWith('five_hour') || r.kind.startsWith('seven_day'))
+}
+
+// A plan window at 100% or more: the plan is used up until it resets, so any reply that
+// still comes back is paid from extra usage credits.
+function isPlanFull(limits: readonly { kind: string; percentUsed: number }[]): boolean {
+  return limits.some(r => (r.kind.startsWith('five_hour') || r.kind.startsWith('seven_day')) && r.percentUsed >= 100)
+}
+
+type Billing = Pick<SessionSnapshot, 'isSubscription' | 'extraFrom' | 'extraTo' | 'extraUsd'>
+
+// How the session is billed, carried from the last reading to this one. While a plan window
+// is full, the cost estimate at the moment it filled is kept, and the one at each reading
+// since. When the window resets, what the session spent between the two moves into the extra
+// usage total: spend after the last full reading may already be the plan's again, so it stays out.
+function billingOf(before: Billing | null, limits: readonly { kind: string; percentUsed: number }[], cost: number | null): Billing {
+  const isSubscription = isPlanLimits(limits) || before?.isSubscription === true
+  const from = before?.extraFrom ?? null
+  const to = before?.extraTo ?? null
+  let extraUsd = before?.extraUsd ?? 0
+  let extraFrom: number | null = from
+  let extraTo: number | null = to
+  if (isPlanFull(limits)) {
+    extraFrom = from ?? cost
+    extraTo = cost ?? to
+  } else if (limits.length > 0 && from !== null) {
+    extraUsd += Math.max(0, (to ?? from) - from)
+    extraFrom = null
+    extraTo = null
+  }
+  return { isSubscription, extraFrom, extraTo, extraUsd }
+}
+
+// Extra usage this session so far: earlier full windows, and the one full now.
+function extraSpent(snap: SessionSnapshot): number {
+  const now = snap.extraFrom !== null && snap.extraFrom !== undefined && snap.costUsd !== null ? Math.max(0, snap.costUsd - snap.extraFrom) : 0
+  return (snap.extraUsd ?? 0) + now
+}
+
 async function refreshSnapshot($: EngineInterface): Promise<void> {
   const usage = await $.session.usage({ breakdown: 'summary' })
   const b = usage.context.breakdown
@@ -694,6 +739,7 @@ async function refreshSnapshot($: EngineInterface): Promise<void> {
     mcpTools: b?.mcpTools.length ?? 0,
     agents: b?.agents.length ?? 0,
     costUsd: usage.cost?.usd ?? null,
+    ...billingOf(await read($, snapshot), usage.rateLimits, usage.cost?.usd ?? null),
     rateLimits: usage.rateLimits.map(r => ({ kind: r.kind, percentUsed: r.percentUsed, resetsAt: r.resetsAt ?? null })),
   }
   await update($, snapshot, () => snap)
@@ -1383,7 +1429,13 @@ export const register: Register = on => {
     const keptFilesFold = await $.store.get(FILES_COLLAPSED_STORE).catch(() => undefined)
     await update($, filesCollapsed, () => keptFilesFold === true)
 
-    return next(e)
+    const result = await next(e)
+    // Open the session pane beside the chat, once per session, without taking the keyboard.
+    if (!(await read($, isPaneAutoOpened))) {
+      await update($, isPaneAutoOpened, () => true)
+      await $.ui.open({ id: PANE, title: PANE_TITLE }).catch(error => $.ui.log(`pane: ${String(error)}`))
+    }
+    return result
   })
 
   // Keep the context and usage figures live between full refreshes.
@@ -1399,6 +1451,7 @@ export const register: Register = on => {
         window: e.context.window,
         percent: tokens === null ? null : Math.round((tokens / Math.max(1, e.context.window)) * 100),
         costUsd: e.cost?.usd ?? snap.costUsd,
+        ...billingOf(snap, e.rateLimits, e.cost?.usd ?? snap.costUsd),
         rateLimits: e.rateLimits.map(r => ({ kind: r.kind, percentUsed: r.percentUsed, resetsAt: r.resetsAt ?? null })),
       }
     }).catch(() => undefined)
@@ -1920,7 +1973,13 @@ export const register: Register = on => {
         snap !== null && (snap.costUsd !== null || snap.rateLimits.length > 0) && (
           <Box flexDirection="column">
             {heading('USAGE')}
-            {snap.costUsd !== null && line('Cost', `$${snap.costUsd.toFixed(2)}`, '#3cf2a0')}
+            {snap.isSubscription === true
+              ? snap.extraFrom !== null && snap.extraFrom !== undefined
+                ? line('Cost', `Plan limit reached · extra usage ≈ $${extraSpent(snap).toFixed(2)} est.`, '#ffb347')
+                : extraSpent(snap) >= 0.005
+                  ? line('Cost', `Included in your plan · earlier extra usage ≈ $${extraSpent(snap).toFixed(2)} est.`, '#3cf2a0')
+                  : line('Cost', 'Included in your plan', '#3cf2a0')
+              : snap.costUsd !== null && line('API cost', `$${snap.costUsd.toFixed(2)} est.`, '#3cf2a0')}
             {snap.rateLimits.map(r =>
               line(rateLabel(r.kind), `${Math.round(r.percentUsed)}% used`, r.percentUsed >= 80 ? '#ff4d6d' : '#f7eeff'),
             )}

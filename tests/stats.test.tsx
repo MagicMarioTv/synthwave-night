@@ -147,7 +147,9 @@ test('the session sections show context, usage and connectors, but no environmen
     expect((await ui.find({ type: 'Text', text: /^Slack$/ }))?.text).toBe('Slack')
     await ui.press({ key: 'connectors-connected' })
     expect(await ui.find({ type: 'Text', text: /^Slack$/ })).toBeUndefined()
-    expect((await ui.find({ type: 'Text', text: /^Cost/ }))?.text).toContain('$1.50')
+    // A Max or Pro plan reports its five-hour window: no dollars are charged.
+    expect((await ui.find({ type: 'Text', text: /^Cost/ }))?.text).toContain('Included in your plan')
+    expect(await ui.find({ type: 'Text', text: /\$1\.50/ })).toBeUndefined()
     expect(await ui.find({ type: 'Text', text: /ENVIRONMENT|^Folder|^Model|^Platform/ })).toBeUndefined()
     await ui.unmount()
   }
@@ -689,4 +691,79 @@ test('the sun sinks toward the horizon as the context window fills toward auto-c
   src = await sceneSource($)
   expect(drop(src)).toBe(225)
   expect(src).toContain('stroke="#ff4d6d" stroke-width="3.5"')
+})
+
+test('the session pane opens itself once when a session starts, not again on a reload', async ($, on) => {
+  const opens: unknown[] = []
+  on('ui.open', (_, e) => {
+    opens.push(e)
+    return { value: { isPlaced: true } }
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('command.register', () => ({ value: { command: 'x' } }))
+  on('theme.set', () => ({ value: { isDrawn: true, requestId: 'theme' } }))
+  on('clock.every', () => ({ value: undefined }))
+  on('ui.log', () => ({ value: undefined }))
+  on('clock.now', () => ({ value: JUN_11 }))
+  on('process.run', () => ({ value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository', isStdoutTruncated: false, isStderrTruncated: false } }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  expect(opens).toEqual([{ id: 'synthwave-stats', title: 'Synthwave session' }])
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  expect(opens.length).toBe(1)
+})
+
+test('the usage block shows an API cost estimate only for a session billed through the API', async ($, on) => {
+  on('ui.log', () => ({ value: undefined }))
+  on('command.register', () => ({ value: { command: 'x' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('process.run', () => ({ value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('session.usage', () => ({
+    value: { startedAt: 0, rateLimits: [], cost: { usd: 3.49 }, context: { tokens: 1000, window: 400000 } },
+  }))
+  await $.command.run({ command: 'synthwave-stats', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ type: 'Text', text: /^API cost/ }))?.text).toContain('$3.49 est.')
+  expect(await ui.find({ type: 'Text', text: /Included in your plan/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('past a full plan window the cost line counts extra usage, and keeps it after the reset', async ($, on) => {
+  let reading = { five: 92, cost: 3.49 }
+  on('ui.log', () => ({ value: undefined }))
+  on('command.register', () => ({ value: { command: 'x' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('process.run', () => ({ value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('session.usage', () => ({
+    value: {
+      startedAt: 0,
+      rateLimits: [
+        { kind: 'five_hour', percentUsed: reading.five },
+        { kind: 'seven_day', percentUsed: 40 },
+      ],
+      cost: { usd: reading.cost },
+      context: { tokens: 1000, window: 400000 },
+    },
+  }))
+  const open = () => $.command.run({ command: 'synthwave-stats', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+  const costLine = async () => {
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    const text = (await ui.find({ type: 'Text', text: /^Cost/ }))?.text
+    await ui.unmount()
+    return text
+  }
+
+  await open()
+  expect(await costLine()).toContain('Included in your plan')
+  // The five-hour window fills at $4.00 of estimated cost.
+  reading = { five: 100, cost: 4 }
+  await open()
+  expect(await costLine()).toContain('Plan limit reached · extra usage ≈ $0.00 est.')
+  // Replies keep coming: they are extra usage.
+  reading = { five: 100, cost: 4.82 }
+  await open()
+  expect(await costLine()).toContain('Plan limit reached · extra usage ≈ $0.82 est.')
+  // The window resets; the plan covers replies again and the extra stays listed.
+  reading = { five: 3, cost: 5.1 }
+  await open()
+  expect(await costLine()).toContain('Included in your plan · earlier extra usage ≈ $0.82 est.')
 })
