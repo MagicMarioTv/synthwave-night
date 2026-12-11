@@ -6,11 +6,12 @@ A Claude Code theme mod with neon pink and cyan on deep purple, set against an a
 - **Backdrop:** a striped sun that slowly pulses, neon-edged mountains, twinkling stars, and a neon grid floor with a fastback muscle car parked on it, seen from behind with tri-bar taillights. While Claude works, the car cruises: the grid rolls slowly toward you, the car sways and its taillights glow bright. When Claude is idle, the car parks and the grid holds still. With reduced motion turned on, nothing moves.
 - **Palettes:** type `/synthwave-palette` to list them and `/synthwave-palette <name>` to switch: `night` (pink and cyan on purple), `miami` (pink and aqua on navy), `outrun` (red and orange on black) or `cyber` (teal and green on dark blue). A palette changes the app's colors, the message bubbles, the backdrop, the car and the band, and is kept for new sessions.
 - **Messages:** your messages sit in pink-outlined bubbles and Claude's replies in cyan-outlined bubbles, both with a soft neon glow.
-- **Status band:** a row above the prompt with an equalizer that bounces while Claude works, a session timer, a count of tool calls, and a working or idle indicator.
+- **Status band:** a row above the prompt with an equalizer that bounces while Claude works, a session timer, a count of tool calls, a working or idle indicator, and the session's repository with its branch, or its worktree when the session runs in one.
 - **Tool tags:** each tool call gets a neon tag by type: EDIT in pink, SHELL in cyan, READ in violet, WEB in amber, AGENT in mint and MCP in blue. A tag shows `···` while the call runs and turns red with `✕` if it fails.
 - **Session pane:** type `/synthwave-stats` to open a side pane in two parts.
   - **Session:**
     - **Background:** the running background shells, subagents, monitors and workflows. Click one to see how long it has run and its whole command.
+    - **Git:** the branch with its upstream and how many commits are ahead and behind, lines added and removed, and the changed files with their status. Click a file to see its diff: the first 8 lines, with a caret to show the rest or show less. The caret on the GIT heading folds the whole section away, and the choice is kept for new sessions.
     - **Context:** how full the context window is, with a breakdown by category.
     - **Usage:** cost and rate limits.
     - **Connectors:** your MCP servers grouped as connected, connecting, to reconnect, failed and disabled. Click a group to open a popup card with each connector's logo, name and status. Plugin servers that duplicate a connector you already have connected get a group of their own, so they don't look broken.

@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, ThemeSetArgs, ToolCallResult } from 'claude-code'
 
-import type { BackgroundTask, ContextRow, SessionSnapshot, SessionStats, Tag, TurnRecord, TurnTally } from '../types'
+import type { BackgroundTask, ContextRow, GitDiff, GitFile, GitInfo, SessionSnapshot, SessionStats, Tag, TurnRecord, TurnTally } from '../types'
 
 import { makeColors } from './make-colors.js'
 
@@ -897,6 +897,159 @@ function turnColor(t: TurnRecord): string {
   return best?.color ?? '#6b5a8c'
 }
 
+
+// The Git section: branch, upstream, ahead and behind, and the changed files, read by running git.
+const gitInfo = atom({ plugin: 'synthwave-night', key: 'git' } as const, null as GitInfo | null, { shape: 'git-1' })
+const gitDiff = atom({ plugin: 'synthwave-night', key: 'gitDiff' } as const, null as GitDiff | null, { shape: 'gitdiff-1' })
+const openFile = atom({ plugin: 'synthwave-night', key: 'openFile' } as const, null)
+const DIFF_LINES = 80
+// How many diff lines an opened file shows before its caret expands it.
+const DIFF_PREVIEW = 8
+// Whether the Git section is folded to its heading, kept across sessions.
+const gitCollapsed = atom({ plugin: 'synthwave-night', key: 'gitCollapsed' } as const, false)
+const GIT_COLLAPSED_STORE = 'gitCollapsed'
+const diffExpanded = atom({ plugin: 'synthwave-night', key: 'diffExpanded' } as const, false)
+
+function gitStatusLetter(xy: string): string {
+  const x = xy.charAt(0)
+  const y = xy.charAt(1)
+  return x !== '.' ? x : y !== '.' ? y : 'M'
+}
+
+// Parses `git status --porcelain=v2 --branch`.
+function parseStatus(text: string): Omit<GitInfo, 'state' | 'message' | 'repo' | 'worktree'> {
+  let branch = ''
+  let upstream: string | null = null
+  let ahead = 0
+  let behind = 0
+  const files: GitFile[] = []
+  for (const line of text.split('\n')) {
+    if (line.startsWith('# branch.head ')) {
+      branch = line.slice('# branch.head '.length)
+    } else if (line.startsWith('# branch.upstream ')) {
+      upstream = line.slice('# branch.upstream '.length)
+    } else if (line.startsWith('# branch.ab ')) {
+      const match = /\+(\d+) -(\d+)/.exec(line)
+      ahead = Number(match?.[1] ?? 0)
+      behind = Number(match?.[2] ?? 0)
+    } else if (line.startsWith('1 ')) {
+      const parts = line.split(' ')
+      files.push({ path: parts.slice(8).join(' '), status: gitStatusLetter(parts[1] ?? '..'), added: null, removed: null })
+    } else if (line.startsWith('2 ')) {
+      const parts = line.split(' ')
+      const path = parts.slice(9).join(' ').split('\t')[0] ?? ''
+      files.push({ path, status: 'R', added: null, removed: null })
+    } else if (line.startsWith('u ')) {
+      const parts = line.split(' ')
+      files.push({ path: parts.slice(10).join(' '), status: 'U', added: null, removed: null })
+    } else if (line.startsWith('? ')) {
+      files.push({ path: line.slice(2), status: '?', added: null, removed: null })
+    }
+  }
+  return { branch, upstream, ahead, behind, files }
+}
+
+const GIT = ['git', '-c', 'core.quotepath=false'] as const
+
+async function refreshGit($: EngineInterface): Promise<void> {
+  let status
+  try {
+    status = await $.process.run([...GIT, 'status', '--porcelain=v2', '--branch', '--untracked-files=normal'], { timeoutMs: 10000 })
+  } catch {
+    await update($, gitInfo, () => ({ state: 'error', message: "Git isn't installed, or couldn't run here.", repo: '', worktree: null, branch: '', upstream: null, ahead: 0, behind: 0, files: [] }))
+    return
+  }
+  if (status.exitCode !== 0) {
+    const isRepo = !/not a git repository/i.test(status.stderr)
+    await update($, gitInfo, () => ({
+      state: isRepo ? 'error' : 'none',
+      message: isRepo ? oneLine(status.stderr, 120) : 'Not a git repository.',
+      repo: '',
+      worktree: null,
+      branch: '',
+      upstream: null,
+      ahead: 0,
+      behind: 0,
+      files: [],
+    }))
+    return
+  }
+  const parsed = parseStatus(status.stdout)
+  // Lines added and removed against the last commit, staged and unstaged together.
+  const numstat = await $.process.run([...GIT, 'diff', '--numstat', 'HEAD'], { timeoutMs: 10000 }).catch(() => null)
+  if (numstat !== null && numstat.exitCode === 0) {
+    const counts = new Map<string, { added: number | null; removed: number | null }>()
+    for (const line of numstat.stdout.split('\n')) {
+      const [a, r, ...rest] = line.split('\t')
+      if (a === undefined || r === undefined || rest.length === 0) {
+        continue
+      }
+      counts.set(rest.join('\t'), { added: a === '-' ? null : Number(a), removed: r === '-' ? null : Number(r) })
+    }
+    for (const f of parsed.files) {
+      const c = counts.get(f.path)
+      if (c !== undefined) {
+        f.added = c.added
+        f.removed = c.removed
+      }
+    }
+  }
+  // Which repository, and whether this is a linked worktree: there the git folder is
+  // not the repository's common one.
+  let repo = ''
+  let worktree: string | null = null
+  const where = await $.process.run([...GIT, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-dir', '--git-common-dir'], { timeoutMs: 10000 }).catch(() => null)
+  if (where !== null && where.exitCode === 0) {
+    const [top = '', gitDir = '', common = ''] = where.stdout.split('\n').map(l => l.trim())
+    const isLinked = gitDir !== '' && common !== '' && gitDir !== common
+    repo = isLinked ? baseName(common.replace(/[\\/]\.git$/, '')) : baseName(top)
+    worktree = isLinked ? baseName(top) : null
+  }
+  await update($, gitInfo, () => ({ state: 'repo', message: '', ...parsed, repo, worktree }))
+}
+
+// Reads one file's diff against the last commit; an untracked file shows as all new.
+async function loadDiff($: EngineInterface, file: GitFile): Promise<void> {
+  const argv = file.status === '?' ? [...GIT, 'diff', '--no-index', '--', '/dev/null', file.path] : [...GIT, 'diff', 'HEAD', '--', file.path]
+  const ran = await $.process.run(argv, { timeoutMs: 10000 })
+  const all = ran.stdout.split('\n')
+  const start = all.findIndex(l => l.startsWith('@@'))
+  const body = start === -1 ? [] : all.slice(start).filter((l, i, list) => !(i === list.length - 1 && l === ''))
+  const lines = body.length === 0 ? [file.status === 'D' ? '(file deleted)' : '(no text changes: binary or mode only)'] : body.slice(0, DIFF_LINES)
+  await update($, gitDiff, () => ({ path: file.path, lines, isTruncated: body.length > DIFF_LINES, total: body.length }))
+}
+
+const GIT_LOOK: Record<string, { color: string; word: string }> = {
+  M: { color: '#ffb347', word: 'modified' },
+  A: { color: '#3cf2a0', word: 'added' },
+  D: { color: '#ff4d6d', word: 'deleted' },
+  R: { color: '#b967ff', word: 'renamed' },
+  C: { color: '#b967ff', word: 'copied' },
+  U: { color: '#ff4d6d', word: 'conflict' },
+  '?': { color: '#2de2e6', word: 'untracked' },
+}
+function gitLook(status: string): { color: string; word: string } {
+  return GIT_LOOK[status] ?? { color: '#ad98cc', word: 'changed' }
+}
+
+function diffColor(line: string): string | undefined {
+  if (line.startsWith('@@')) {
+    return '#7aa2ff'
+  }
+  if (line.startsWith('+')) {
+    return '#3cf2a0'
+  }
+  if (line.startsWith('-')) {
+    return '#ff4d6d'
+  }
+  return undefined
+}
+
+function dirName(path: string): string {
+  const cut = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
+  return cut === -1 ? '' : path.slice(0, cut + 1)
+}
+
 // A block's width in cells, by how long the turn took.
 function turnWidth(seconds: number): number {
   return seconds < 15 ? 1 : seconds < 60 ? 2 : seconds < 300 ? 3 : 4
@@ -933,6 +1086,9 @@ export const register: Register = on => {
 
     refreshSnapshot($).catch(error => $.ui.log(`snapshot: ${String(error)}`))
     loadLogos($).catch(() => undefined)
+    refreshGit($).catch(error => $.ui.log(`git: ${String(error)}`))
+    const keptFold = await $.store.get(GIT_COLLAPSED_STORE).catch(() => undefined)
+    await update($, gitCollapsed, () => keptFold === true)
 
     return next(e)
   })
@@ -959,6 +1115,7 @@ export const register: Register = on => {
   on('command.run', { command: 'synthwave-stats' }, async $ => {
     await refreshSnapshot($).catch(error => $.ui.log(`snapshot: ${String(error)}`))
     await refreshAgents($).catch(() => undefined)
+    await refreshGit($).catch(error => $.ui.log(`git: ${String(error)}`))
     const opened = await $.ui.open({ id: PANE, title: PANE_TITLE })
     return { text: opened.isPlaced ? 'Synthwave session pane opened.' : 'Synthwave session pane is ready, but no surface here can show a pane.' }
   })
@@ -1005,6 +1162,7 @@ export const register: Register = on => {
         await update($, tally, () => EMPTY_TALLY)
       }
       await refreshSnapshot($).catch(error => $.ui.log(`snapshot: ${String(error)}`))
+      refreshGit($).catch(error => $.ui.log(`git: ${String(error)}`))
     }
     return next(e)
   })
@@ -1088,6 +1246,11 @@ export const register: Register = on => {
     const pal = paletteFor(await read($, palette))
     const turnsDone = await read($, timeline)
     const turnOpen = await read($, openTurn)
+    const git = await read($, gitInfo)
+    const diffShown = await read($, gitDiff)
+    const fileOpen = await read($, openFile)
+    const isDiffExpanded = await read($, diffExpanded)
+    const isGitCollapsed = await read($, gitCollapsed)
     const freshen = async () => {
       const t = await $.clock.now()
       await update($, now, () => t)
@@ -1364,6 +1527,126 @@ export const register: Register = on => {
         </Box>
 
         <Box flexDirection="column">
+          <Button
+            key="git-fold"
+            plain
+            label={isGitCollapsed ? 'Expand the Git section' : 'Collapse the Git section'}
+            onPress={async () => {
+              const folded = !isGitCollapsed
+              await update($, gitCollapsed, () => folded)
+              $.store.set(GIT_COLLAPSED_STORE, folded).catch(() => undefined)
+            }}
+          >
+            <Text color={pal.second} bold>
+              {`${isGitCollapsed ? '▸' : '▾'} ${git !== null && git.state === 'repo' ? `GIT · ${git.files.length} changed` : 'GIT'}`}
+            </Text>
+          </Button>
+          {isGitCollapsed ? null : git === null ? (
+            <Text dimColor>Reading git…</Text>
+          ) : git.state !== 'repo' ? (
+            <Text dimColor>{git.message}</Text>
+          ) : (
+            <Box flexDirection="column">
+              <Text>
+                <Text color={pal.accent} bold>
+                  {`⎇ ${git.branch}`}
+                </Text>
+                {git.upstream === null ? (
+                  <Text dimColor> · no upstream</Text>
+                ) : (
+                  <Text>
+                    <Text dimColor>{` → ${git.upstream} `}</Text>
+                    <Text color={git.ahead > 0 ? '#3cf2a0' : undefined} dimColor={git.ahead === 0}>
+                      {`↑${git.ahead} `}
+                    </Text>
+                    <Text color={git.behind > 0 ? '#ffb347' : undefined} dimColor={git.behind === 0}>
+                      {`↓${git.behind}`}
+                    </Text>
+                  </Text>
+                )}
+              </Text>
+              {git.files.length === 0 ? (
+                <Text dimColor>Working tree clean.</Text>
+              ) : (
+                <Text dimColor>
+                  {`+${git.files.reduce((n, f) => n + (f.added ?? 0), 0)} −${git.files.reduce((n, f) => n + (f.removed ?? 0), 0)} across ${git.files.length} ${git.files.length === 1 ? 'file' : 'files'}`}
+                </Text>
+              )}
+              {git.files.slice(0, 15).map(f => {
+                const look = gitLook(f.status)
+                const isOpen = fileOpen === f.path
+                const diff = isOpen && diffShown !== null && diffShown.path === f.path ? diffShown : null
+                return (
+                  <Box flexDirection="column">
+                    <Button
+                      key={`git-${f.path}`}
+                      plain
+                      label={`${isOpen ? 'Hide' : 'Show'} the diff of ${f.path}`}
+                      onPress={async () => {
+                        if (isOpen) {
+                          await update($, openFile, () => null)
+                          return
+                        }
+                        await update($, openFile, () => f.path)
+                        await update($, diffExpanded, () => false)
+                        await update($, gitDiff, () => null)
+                        loadDiff($, f).catch(error => $.ui.log(`git diff: ${String(error)}`))
+                      }}
+                    >
+                      <Text wrap="truncate-middle">
+                        <Text dimColor>{isOpen ? '▾ ' : '▸ '}</Text>
+                        <Text color={look.color} bold>
+                          {f.status === '?' ? '?' : f.status}
+                        </Text>{' '}
+                        {baseName(f.path)}
+                        <Text dimColor>{dirName(f.path) === '' ? '' : `  ${dirName(f.path)}`}</Text>
+                        {f.added !== null && <Text color="#3cf2a0">{`  +${f.added}`}</Text>}
+                        {f.removed !== null && <Text color="#ff4d6d">{` −${f.removed}`}</Text>}
+                      </Text>
+                    </Button>
+                    {isOpen && (
+                      <Box flexDirection="column" paddingLeft={2} borderStyle="round" borderColor={look.color}>
+                        <Text color={look.color} bold>
+                          {`${look.word.toUpperCase()} · ${f.path}`}
+                        </Text>
+                        {diff === null ? (
+                          <Text dimColor>Reading the diff…</Text>
+                        ) : (
+                          (isDiffExpanded ? diff.lines : diff.lines.slice(0, DIFF_PREVIEW)).map(l => {
+                            const color = diffColor(l)
+                            return (
+                              <Text mono wrap="truncate-end" color={color} dimColor={color === undefined}>
+                                {l === '' ? ' ' : l}
+                              </Text>
+                            )
+                          })
+                        )}
+                        {diff !== null && diff.lines.length > DIFF_PREVIEW && (
+                          <Button
+                            key="git-diff-more"
+                            plain
+                            label={isDiffExpanded ? 'Show less of the diff' : `Show all ${diff.total} lines of the diff`}
+                            onPress={() => update($, diffExpanded, current => !current)}
+                          >
+                            <Text color={look.color}>
+                              {isDiffExpanded ? '▾ Show less' : `▸ Show ${diff.lines.length - DIFF_PREVIEW} more ${diff.lines.length - DIFF_PREVIEW === 1 ? 'line' : 'lines'}`}
+                            </Text>
+                          </Button>
+                        )}
+                        {diff !== null && isDiffExpanded && diff.isTruncated && (
+                          <Text dimColor>{`… ${diff.total - diff.lines.length} more lines not shown`}</Text>
+                        )}
+                      </Box>
+                    )}
+                  </Box>
+                )
+              })}
+              {git.files.length > 15 && <Text dimColor>and {git.files.length - 15} more files</Text>}
+            </Box>
+          )}
+        </Box>
+
+        <Box flexDirection="column">
           {heading('CONTEXT')}
           {contextView}
         </Box>
@@ -1429,6 +1712,7 @@ export const register: Register = on => {
           onPress={() => {
             refreshSnapshot($).catch(error => $.ui.log(`snapshot: ${String(error)}`))
             refreshAgents($).catch(() => undefined)
+            refreshGit($).catch(error => $.ui.log(`git: ${String(error)}`))
           }}
         />
       </Box>
@@ -1553,6 +1837,7 @@ export const register: Register = on => {
     const count = await read($, tools)
     const working = e.props.isWorking
     const pal = paletteFor(await read($, palette))
+    const git = await read($, gitInfo)
     const elapsed = start === null ? '0m' : formatElapsed(tick - start)
     let eq
     if (e.surface === 'desktop' || e.surface === 'mobile') {
@@ -1573,6 +1858,12 @@ export const register: Register = on => {
           ⚡ {count} {count === 1 ? 'tool' : 'tools'}
         </Text>
         {working ? <Text color="#ffb347">● working</Text> : <Text dimColor>○ idle</Text>}
+        {git !== null && git.state === 'repo' && git.repo !== '' && <Text color={pal.third}>{`◆ ${git.repo}`}</Text>}
+        {git !== null && git.state === 'repo' && (git.worktree !== null || git.branch !== '') && (
+          <Text color={pal.second}>
+            {git.worktree !== null ? `⑂ ${git.worktree}` : `⎇ ${git.branch}`}
+          </Text>
+        )}
       </Box>
     )
   })

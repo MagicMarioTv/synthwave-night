@@ -28,6 +28,36 @@ export type TurnRecord = {
 /** What the running turn has done so far. */
 export type TurnTally = { byTag: Record<string, number>; files: string[] }
 
+/** A file git reports as changed. */
+export type GitFile = {
+  path: string
+  /** M, A, D, R, C, U, or ? for untracked. */
+  status: string
+  /** Lines added and removed against the last commit; null when unknown or binary. */
+  added: number | null
+  removed: number | null
+}
+
+/** What the Git section shows. */
+export type GitInfo = {
+  /** repo, none (not a repository) or error. */
+  state: string
+  /** Why there is no repository to show, when state is not repo. */
+  message: string
+  /** The repository's name: its main folder's name. */
+  repo: string
+  /** The linked worktree's folder name when the session runs in one; null in the main checkout. */
+  worktree: string | null
+  branch: string
+  upstream: string | null
+  ahead: number
+  behind: number
+  files: GitFile[]
+}
+
+/** One file's diff, as the pane shows it. */
+export type GitDiff = { path: string; lines: string[]; isTruncated: boolean; total: number }
+
 /** One row of the context breakdown. */
 export type ContextRow = { id: string; name: string; tokens: number; isDeferred: boolean }
 
@@ -94,6 +124,16 @@ declare module 'claude-code' {
       timeline: Shaped<TurnRecord[]>
       /** The timeline block the pane has opened, by turn number; null when none is. */
       openTurn: number | null
+      /** The Git section: branch and changed files, as of the last refresh. */
+      git: Shaped<GitInfo | null>
+      /** The diff of the file the Git section has opened. */
+      gitDiff: Shaped<GitDiff | null>
+      /** The file the Git section has opened, by path; null when none is. */
+      openFile: string | null
+      /** True when the open diff shows every line, not just its first few. */
+      diffExpanded: boolean
+      /** True when the Git section is folded down to its heading. */
+      gitCollapsed: boolean
     }
   }
 }

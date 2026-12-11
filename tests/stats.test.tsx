@@ -289,3 +289,120 @@ test('the timeline records each turn and opens it to show what it did', async ($
     await ui.unmount()
   }
 })
+
+test('the git section shows the branch, changed files and a file diff', async ($, on) => {
+  on('store.set', () => ({ value: undefined }))
+  const STATUS = [
+    '# branch.oid 1234567',
+    '# branch.head main',
+    '# branch.upstream origin/main',
+    '# branch.ab +2 -1',
+    '1 .M N... 100644 100644 100644 aaa bbb src/app.ts',
+    '1 A. N... 000000 100644 100644 000 ccc docs/new guide.md',
+    '? notes.txt',
+    '',
+  ].join('\n')
+  const DIFF = ['diff --git a/src/app.ts b/src/app.ts', '--- a/src/app.ts', '+++ b/src/app.ts', '@@ -1,2 +1,2 @@', ' keep', '-old line', '+new line', ''].join('\n')
+  const ran: string[] = []
+  on('command.register', () => ({ value: { command: 'x' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.log', () => ({ value: undefined }))
+  on('process.run', (_, e) => {
+    const args = e.argv.slice(3).join(' ')
+    ran.push(args)
+    const out = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+    if (args.startsWith('status')) {
+      return out(STATUS)
+    }
+    if (args.startsWith('diff --numstat')) {
+      return out('3\t1\tsrc/app.ts\n12\t0\tdocs/new guide.md\n')
+    }
+    if (args === 'diff HEAD -- src/app.ts') {
+      return out(DIFF)
+    }
+    if (args === 'diff HEAD -- docs/new guide.md') {
+      return out(['@@ -0,0 +1,12 @@', ...Array.from({ length: 12 }, (_, i) => `+line ${i + 1}`), ''].join('\n'))
+    }
+    return out('')
+  })
+
+  await $.command.run({ command: 'synthwave-stats', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect((await ui.find({ type: 'Button', key: 'git-fold' }))?.text).toBe('▾ GIT · 3 changed')
+    expect((await ui.find({ type: 'Text', text: /⎇/ }))?.text).toBe('⎇ main → origin/main ↑2 ↓1')
+    expect((await ui.find({ type: 'Text', text: /across/ }))?.text).toBe('+15 −1 across 3 files')
+    expect((await ui.find({ type: 'Button', key: 'git-src/app.ts' }))?.text).toBe('▸ M app.ts  src/  +3 −1')
+    expect((await ui.find({ type: 'Button', key: 'git-docs/new guide.md' }))?.text).toBe('▸ A new guide.md  docs/  +12 −0')
+    expect((await ui.find({ type: 'Button', key: 'git-notes.txt' }))?.text).toBe('▸ ? notes.txt')
+
+    await ui.press({ key: 'git-src/app.ts' })
+    expect((await ui.find({ type: 'Text', text: /^MODIFIED/ }))?.text).toBe('MODIFIED · src/app.ts')
+    expect((await ui.find({ type: 'Text', text: /^\+new/ }))?.props.color).toBe('#3cf2a0')
+    expect((await ui.find({ type: 'Text', text: /^-old/ }))?.props.color).toBe('#ff4d6d')
+    expect(await ui.find({ type: 'Text', text: /^\+\+\+/ })).toBeUndefined()
+    expect(await ui.find({ type: 'Button', key: 'git-diff-more' })).toBeUndefined()
+    await ui.press({ key: 'git-src/app.ts' })
+    await ui.press({ key: 'git-docs/new guide.md' })
+    expect((await ui.findAll({ type: 'Text', text: /^\+line / })).length).toBe(7)
+    expect((await ui.find({ type: 'Button', key: 'git-diff-more' }))?.text).toBe('▸ Show 5 more lines')
+    await ui.press({ key: 'git-diff-more' })
+    expect((await ui.findAll({ type: 'Text', text: /^\+line / })).length).toBe(12)
+    expect((await ui.find({ type: 'Button', key: 'git-diff-more' }))?.text).toBe('▾ Show less')
+    await ui.press({ key: 'git-diff-more' })
+    expect((await ui.findAll({ type: 'Text', text: /^\+line / })).length).toBe(7)
+    await ui.press({ key: 'git-docs/new guide.md' })
+    expect(await ui.find({ type: 'Text', text: /^MODIFIED/ })).toBeUndefined()
+    await ui.press({ key: 'git-fold' })
+    expect((await ui.find({ type: 'Button', key: 'git-fold' }))?.text).toBe('▸ GIT · 3 changed')
+    expect(await ui.find({ type: 'Text', text: /⎇/ })).toBeUndefined()
+    expect(await ui.find({ type: 'Button', key: 'git-src/app.ts' })).toBeUndefined()
+    await ui.press({ key: 'git-fold' })
+    expect((await ui.find({ type: 'Text', text: /⎇/ }))?.text).toBe('⎇ main → origin/main ↑2 ↓1')
+    await ui.unmount()
+  }
+  expect(ran).toContain('diff HEAD -- src/app.ts')
+})
+
+test('the git section says so outside a repository', async ($, on) => {
+  on('command.register', () => ({ value: { command: 'x' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.log', () => ({ value: undefined }))
+  on('process.run', () => ({
+    value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository (or any of the parent directories): .git', isStdoutTruncated: false, isStderrTruncated: false },
+  }))
+  await $.command.run({ command: 'synthwave-stats', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ type: 'Text', text: /^Not a git/ }))?.text).toBe('Not a git repository.')
+  await ui.unmount()
+})
+
+test('the status band shows the repository and the worktree or branch', async ($, on) => {
+  let where = '/code/sample\n/code/sample/.git\n/code/sample/.git\n'
+  on('command.register', () => ({ value: { command: 'x' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.log', () => ({ value: undefined }))
+  on('process.run', (_, e) => {
+    const args = e.argv.slice(3).join(' ')
+    const stdout = args.startsWith('status') ? '# branch.head main\n' : args.startsWith('rev-parse') ? where : ''
+    return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  const BAND = { plugin: 'synthwave-night', component: 'AbovePrompt', props: { isWorking: false, hasSurvey: false } } as never
+  const open = () => $.command.run({ command: 'synthwave-stats', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+
+  await open()
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...(BAND as object), surface } as never)
+    expect((await ui.find({ type: 'Text', text: /^◆/ }))?.text).toBe('◆ sample')
+    expect((await ui.find({ type: 'Text', text: /^⎇/ }))?.text).toBe('⎇ main')
+    await ui.unmount()
+  }
+
+  where = '/code/sample/.claude/worktrees/worktree-sample\n/code/sample/.git/worktrees/worktree-sample\n/code/sample/.git\n'
+  await open()
+  const ui = await $.ui.mount({ ...(BAND as object), surface: 'desktop' } as never)
+  expect((await ui.find({ type: 'Text', text: /^◆/ }))?.text).toBe('◆ sample')
+  expect((await ui.find({ type: 'Text', text: /^⑂/ }))?.text).toBe('⑂ worktree-sample')
+  await ui.unmount()
+})
