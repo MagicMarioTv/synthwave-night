@@ -227,3 +227,65 @@ test('the connector popup draws a kept logo, and a letter tile where there is no
   expect(tile?.props.alt).toBe('Browser logo')
   await ui.unmount()
 })
+
+test('the palette command switches colors, backdrop and pane accents, and keeps the choice', async ($, on) => {
+  const looks: { tint: unknown }[] = []
+  const kept: unknown[] = []
+  on('command.register', () => ({ value: { command: 'x' } }))
+  on('theme.set', (_, e) => {
+    const glass = e.backdrop?.glass
+    looks.push({ tint: glass === false ? undefined : glass?.tint })
+    return { value: { isDrawn: true, requestId: 'theme' } }
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', (_, e) => {
+    kept.push(e)
+    return { value: undefined }
+  })
+  on('clock.now', () => ({ value: 1000 }))
+  on('clock.every', () => ({ value: undefined }))
+  on('ui.log', () => ({ value: undefined }))
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  expect(looks.at(-1)?.tint).toBe('#120a24')
+
+  const run = (args: string) =>
+    $.command.run({ command: 'synthwave-palette', args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+  expect((await run('')).text).toContain('● night')
+  expect((await run('vapor')).text).toBe('No palette "vapor". Choose night, miami, outrun, cyber.')
+  expect((await run('miami')).text).toBe('Palette set to Miami. It stays for new sessions too.')
+  expect(looks.at(-1)?.tint).toBe('#0d1530')
+  expect(JSON.stringify(kept.at(-1))).toContain('miami')
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ type: 'Text', text: /^TOOL CALLS/ }))?.props.color).toBe('#00e5ff')
+  await ui.unmount()
+})
+
+test('the timeline records each turn and opens it to show what it did', async ($, on) => {
+  let clock = 0
+  on('clock.now', () => ({ value: (clock += 20000) }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', () => ({ text: '' }))
+  on('tool.call', () => ({ result: {} }))
+  on('ui.log', () => ({ value: undefined }))
+
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await $.tool.call({ tool: 'Write', file_path: '/proj/src/app.ts', content: 'x' })
+  await $.tool.call({ tool: 'Bash', command: 'ls' })
+  await $.tool.call({ tool: 'Bash', command: 'pwd' })
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
+
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect((await ui.find({ type: 'Text', text: /^TIMELINE/ }))?.text).toBe('TIMELINE · 1')
+    await ui.press({ key: 'turn-1' })
+    expect((await ui.find({ type: 'Text', text: /^TURN 1/ }))?.text).toMatch(/^TURN 1 · \d+s · 3 tool calls$/)
+    expect((await ui.find({ type: 'Text', text: /^SHELL/ }))?.text).toBe('SHELL 2  ')
+    expect((await ui.find({ type: 'Text', text: /app\.ts/ }))?.text).toBe('◆ app.ts')
+    await ui.press({ key: 'turn-1' })
+    expect(await ui.find({ type: 'Text', text: /^TURN 1/ })).toBeUndefined()
+    await ui.unmount()
+  }
+})

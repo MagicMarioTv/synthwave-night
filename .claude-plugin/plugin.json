@@ -1,6 +1,6 @@
 {
   "name": "synthwave-night",
-  "version": "0.5.0",
-  "description": "A synthwave look: neon pink and cyan on deep purple, with a sunset grid horizon, a neon status band, tool-call tags and a session pane with context, usage, background tasks and connectors.",
+  "version": "0.6.0",
+  "description": "A synthwave look: neon on deep purple, a sunset grid with a cruising car, four palettes, a neon status band, tool-call tags and a session pane with a turn timeline, context, usage, background tasks and connectors.",
   "types": "./types/index.d.ts"
 }

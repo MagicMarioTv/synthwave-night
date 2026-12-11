@@ -1,35 +1,128 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, ThemeSetArgs, ToolCallResult } from 'claude-code'
 
-import type { BackgroundTask, ContextRow, SessionSnapshot, SessionStats, Tag } from '../types'
+import type { BackgroundTask, ContextRow, SessionSnapshot, SessionStats, Tag, TurnRecord, TurnTally } from '../types'
 
 import { makeColors } from './make-colors.js'
 
-// Synthwave night: deep purple surfaces, hot pink and cyan neon.
-const { theme, problems } = makeColors({
-  label: 'Synthwave night',
-  only: 'dark',
-  roles: { accent: '#ff3ea5', danger: '#ff4d6d', success: '#3cf2a0', warning: '#ffb347', pro: '#b967ff' },
-  dark: {
-    gray: {
-      anchors: {
-        'surface-0': '#120a24',
-        'surface-1': '#190f2f',
-        'surface-2': '#1f1338',
-        'surface-3': '#251741',
-        'text-primary': '#f7eeff',
-        'text-secondary': '#d8c6f2',
-        'text-muted': '#ad98cc',
+// The palettes: each sets the app's colors, the backdrop and the neon accents.
+type Hex = `#${string}`
+type Palette = {
+  id: string
+  label: string
+  accent: Hex
+  second: Hex
+  third: Hex
+  surfaces: readonly [Hex, Hex, Hex, Hex]
+  text: readonly [Hex, Hex, Hex]
+  sky: readonly [Hex, Hex, Hex, Hex]
+  sun: readonly [Hex, Hex, Hex]
+  floor: readonly [Hex, Hex]
+  grid: Hex
+  horizon: Hex
+  peaks: readonly [Hex, Hex]
+  mountain: Hex
+}
+
+const PALETTES: readonly Palette[] = [
+  {
+    id: 'night',
+    label: 'Synthwave night',
+    accent: '#ff3ea5',
+    second: '#2de2e6',
+    third: '#b967ff',
+    surfaces: ['#120a24', '#190f2f', '#1f1338', '#251741'],
+    text: ['#f7eeff', '#d8c6f2', '#ad98cc'],
+    sky: ['#07021a', '#1d0a3e', '#4a1260', '#7a1a6e'],
+    sun: ['#ffe36e', '#ff8a5c', '#ff2e93'],
+    floor: ['#2a0838', '#08020f'],
+    grid: '#ff3ea5',
+    horizon: '#ff7ad1',
+    peaks: ['#b967ff', '#2de2e6'],
+    mountain: '#14062a',
+  },
+  {
+    id: 'miami',
+    label: 'Miami',
+    accent: '#ff6ec7',
+    second: '#00e5ff',
+    third: '#ffa36c',
+    surfaces: ['#0d1530', '#132042', '#18294f', '#1e325c'],
+    text: ['#f2fbff', '#c9e4f2', '#8fb1c7'],
+    sky: ['#0a1640', '#1c2f6e', '#c2508f', '#ff9a6b'],
+    sun: ['#fff3a0', '#ffb36b', '#ff6ec7'],
+    floor: ['#1a1050', '#060a1e'],
+    grid: '#00e5ff',
+    horizon: '#ff9ed8',
+    peaks: ['#ff6ec7', '#00e5ff'],
+    mountain: '#101a44',
+  },
+  {
+    id: 'outrun',
+    label: 'Outrun red',
+    accent: '#ff2a4d',
+    second: '#ff8c1a',
+    third: '#ffd23f',
+    surfaces: ['#140608', '#1d0a0d', '#261012', '#301417'],
+    text: ['#fff0ec', '#f0c9c0', '#b98f88'],
+    sky: ['#050102', '#1a0408', '#4a0a12', '#8a1a10'],
+    sun: ['#ffe066', '#ff8c1a', '#ff2a4d'],
+    floor: ['#2a0608', '#080102'],
+    grid: '#ff2a4d',
+    horizon: '#ff8c1a',
+    peaks: ['#ff8c1a', '#ff2a4d'],
+    mountain: '#1a0406',
+  },
+  {
+    id: 'cyber',
+    label: 'Cyber teal',
+    accent: '#00ffd5',
+    second: '#39ff88',
+    third: '#4da6ff',
+    surfaces: ['#04121a', '#071a24', '#0a222e', '#0e2b39'],
+    text: ['#e8fffb', '#b5e8df', '#7fb0a8'],
+    sky: ['#01060c', '#03142a', '#063a4a', '#0a5a5e'],
+    sun: ['#eafffb', '#6dffe0', '#00b3a4'],
+    floor: ['#062a30', '#010608'],
+    grid: '#00ffd5',
+    horizon: '#39ff88',
+    peaks: ['#4da6ff', '#39ff88'],
+    mountain: '#031a22',
+  },
+]
+const NIGHT = PALETTES[0] as Palette
+
+function paletteFor(id: string): Palette {
+  return PALETTES.find(p => p.id === id) ?? NIGHT
+}
+
+function colorsFor(p: Palette) {
+  return makeColors({
+    label: p.label,
+    only: 'dark',
+    roles: { accent: p.accent, danger: '#ff4d6d', success: '#3cf2a0', warning: '#ffb347', pro: p.third },
+    dark: {
+      gray: {
+        anchors: {
+          'surface-0': p.surfaces[0],
+          'surface-1': p.surfaces[1],
+          'surface-2': p.surfaces[2],
+          'surface-3': p.surfaces[3],
+          'text-primary': p.text[0],
+          'text-secondary': p.text[1],
+          'text-muted': p.text[2],
+        },
       },
     },
-  },
-})
+  })
+}
 
-// The scene, built once: stars, a striped sun behind mountains, and a neon
-// grid floor whose lines roll toward the viewer.
+// The scene: stars, a striped sun behind mountains, a neon grid floor and a car
+// on it. While Claude works the car cruises: the grid rolls slowly toward the viewer,
+// the car sways and its taillights blaze. Idle, the car is parked and the grid still.
 const HORIZON = 600
 
-function buildScene(): string {
+function buildScene(p: Palette, isBusy: boolean): string {
   const stars: string[] = []
   // A fixed scatter, so the sky is the same every time.
   let seed = 7
@@ -53,12 +146,14 @@ function buildScene(): string {
   }
 
   // Horizontal lines. The rolling ones fade in from the horizon and speed up
-  // as they near the viewer; the still ones show only when motion is off.
+  // as they near the viewer; the still ones show while the car is parked, or
+  // when motion is off (they hide once animations run).
   const rolling: string[] = []
   const still: string[] = []
-  const count = 8
+  const count = 12
+  const period = 6
   for (let i = 0; i < count; i++) {
-    rolling.push(`<line class="roll" style="animation-delay:-${((i * 6) / count).toFixed(2)}s" x1="0" y1="${HORIZON}" x2="1600" y2="${HORIZON}"/>`)
+    rolling.push(`<line class="roll" style="animation-delay:-${((i * period) / count).toFixed(2)}s" x1="0" y1="${HORIZON}" x2="1600" y2="${HORIZON}"/>`)
     const t = (i + 1) / count
     const y = Math.round(HORIZON + (900 - HORIZON) * t * t)
     still.push(`<line x1="0" y1="${y}" x2="1600" y2="${y}"/>`)
@@ -71,26 +166,72 @@ function buildScene(): string {
     stripes.push(`<rect x="560" y="${y}" width="480" height="${hgt.toFixed(1)}" fill="#000000"/>`)
   }
 
+  // The car, seen from behind: a fastback muscle car with tri-bar taillights and quad exhausts.
+  const car = `<g transform="translate(0 -70)"><g class="car">
+<ellipse cx="800" cy="868" rx="200" ry="14" fill="#000000" opacity="0.55"/>
+<rect x="624" y="830" width="52" height="36" rx="7" fill="#05030a"/>
+<rect x="924" y="830" width="52" height="36" rx="7" fill="#05030a"/>
+<path d="M694 762 L724 712 Q800 699 876 712 L906 762 Z" fill="${p.mountain}" stroke="${p.second}" stroke-width="2" stroke-linejoin="round"/>
+<path d="M711 757 L734 719 Q800 709 866 719 L889 757 Z" fill="#000000" opacity="0.6"/>
+<path d="M618 852 L618 806 Q619 774 648 762 L952 762 Q981 774 982 806 L982 852 Q800 862 618 852 Z" fill="${p.surfaces[2]}" stroke="${p.accent}" stroke-width="2.5" stroke-linejoin="round"/>
+<path d="M656 764 L944 764 L952 756 L648 756 Z" fill="${p.surfaces[3]}" stroke="${p.accent}" stroke-width="1.5" stroke-linejoin="round"/>
+<rect x="636" y="772" width="328" height="30" rx="6" fill="#05030a"/>
+<ellipse class="tailglow" cx="670" cy="787" rx="70" ry="30" fill="url(#tailglow)"/>
+<ellipse class="tailglow" cx="930" cy="787" rx="70" ry="30" fill="url(#tailglow)"/>
+<rect class="tail" x="648" y="776" width="10" height="22" rx="3" fill="${p.accent}"/>
+<rect class="tail" x="664" y="776" width="10" height="22" rx="3" fill="${p.accent}"/>
+<rect class="tail" x="680" y="776" width="10" height="22" rx="3" fill="${p.accent}"/>
+<rect class="tail" x="910" y="776" width="10" height="22" rx="3" fill="${p.accent}"/>
+<rect class="tail" x="926" y="776" width="10" height="22" rx="3" fill="${p.accent}"/>
+<rect class="tail" x="942" y="776" width="10" height="22" rx="3" fill="${p.accent}"/>
+<rect x="770" y="810" width="60" height="16" rx="2" fill="#07040e" stroke="${p.third}" stroke-width="1"/>
+<path d="M680 838 L920 838 L908 852 L692 852 Z" fill="#0a0612"/>
+<circle cx="702" cy="846" r="6" fill="#140e1e" stroke="${p.third}" stroke-width="1.5"/>
+<circle cx="720" cy="846" r="6" fill="#140e1e" stroke="${p.third}" stroke-width="1.5"/>
+<circle cx="880" cy="846" r="6" fill="#140e1e" stroke="${p.third}" stroke-width="1.5"/>
+<circle cx="898" cy="846" r="6" fill="#140e1e" stroke="${p.third}" stroke-width="1.5"/>
+</g></g>`
+
+  const motion = isBusy
+    ? `.roll { opacity: 0; will-change: transform, opacity; animation: roll ${period}s cubic-bezier(0.45, 0, 0.8, 0.55) infinite; }
+@keyframes roll { 0% { transform: translateY(0px); opacity: 0; } 15% { opacity: 0.9; } 100% { transform: translateY(300px); opacity: 0.9; } }
+.still { opacity: 0.8; animation: hide 0.5s forwards; }
+@keyframes hide { to { opacity: 0; } }
+.car { will-change: transform; animation: sway 8s cubic-bezier(0.45, 0, 0.55, 1) infinite; }
+@keyframes sway { 0%, 100% { transform: translate3d(-10px, 0, 0); } 50% { transform: translate3d(10px, 0, 0); } }
+.tail { opacity: 1; }
+.tailglow { opacity: 0.9; }
+.sunglow { opacity: 1; }
+.tw { animation: none; }`
+    : `.still { opacity: 0.8; }
+.tail { opacity: 0.45; }
+.tailglow { opacity: 0.25; }
+.sunglow { animation: breathe 10s ease-in-out infinite; transform-origin: 800px 500px; }`
+
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice">
 <defs>
 <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
-<stop offset="0" stop-color="#07021a"/>
-<stop offset="0.55" stop-color="#1d0a3e"/>
-<stop offset="0.85" stop-color="#4a1260"/>
-<stop offset="1" stop-color="#7a1a6e"/>
+<stop offset="0" stop-color="${p.sky[0]}"/>
+<stop offset="0.55" stop-color="${p.sky[1]}"/>
+<stop offset="0.85" stop-color="${p.sky[2]}"/>
+<stop offset="1" stop-color="${p.sky[3]}"/>
 </linearGradient>
 <linearGradient id="sun" x1="0" y1="0" x2="0" y2="1">
-<stop offset="0" stop-color="#ffe36e"/>
-<stop offset="0.5" stop-color="#ff8a5c"/>
-<stop offset="1" stop-color="#ff2e93"/>
+<stop offset="0" stop-color="${p.sun[0]}"/>
+<stop offset="0.5" stop-color="${p.sun[1]}"/>
+<stop offset="1" stop-color="${p.sun[2]}"/>
 </linearGradient>
 <linearGradient id="floor" x1="0" y1="0" x2="0" y2="1">
-<stop offset="0" stop-color="#2a0838"/>
-<stop offset="1" stop-color="#08020f"/>
+<stop offset="0" stop-color="${p.floor[0]}"/>
+<stop offset="1" stop-color="${p.floor[1]}"/>
 </linearGradient>
 <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
-<stop offset="0" stop-color="#ff3ea5" stop-opacity="0.55"/>
-<stop offset="1" stop-color="#ff3ea5" stop-opacity="0"/>
+<stop offset="0" stop-color="${p.accent}" stop-opacity="${isBusy ? '0.85' : '0.55'}"/>
+<stop offset="1" stop-color="${p.accent}" stop-opacity="0"/>
+</radialGradient>
+<radialGradient id="tailglow" cx="0.5" cy="0.5" r="0.5">
+<stop offset="0" stop-color="${p.accent}" stop-opacity="0.7"/>
+<stop offset="1" stop-color="${p.accent}" stop-opacity="0"/>
 </radialGradient>
 <mask id="cut">
 <rect x="560" y="240" width="480" height="440" fill="#ffffff"/>
@@ -101,35 +242,37 @@ ${stripes.join('')}
 .star { fill: #f3e9ff; opacity: 0.7; }
 .tw { animation: twinkle 7s ease-in-out infinite; }
 @keyframes twinkle { 0%, 100% { opacity: 0.75; } 50% { opacity: 0.2; } }
-.sunglow { animation: breathe 10s ease-in-out infinite; transform-origin: 800px 500px; }
 @keyframes breathe { 0%, 100% { opacity: 0.8; transform: scale(1); } 50% { opacity: 1; transform: scale(1.06); } }
-.grid line { stroke: #ff3ea5; stroke-width: 1.6; }
-.fan line { stroke: #ff3ea5; stroke-opacity: 0.55; stroke-width: 1.4; }
-.roll { opacity: 0; animation: roll 6s cubic-bezier(0.55, 0, 1, 0.45) infinite; }
-@keyframes roll { 0% { transform: translateY(0px); opacity: 0; } 15% { opacity: 0.9; } 100% { transform: translateY(300px); opacity: 0.9; } }
-.still { opacity: 0.8; animation: hide 0.5s forwards; }
-@keyframes hide { to { opacity: 0; } }
+.grid line { stroke: ${p.grid}; stroke-width: 1.6; }
+.fan line { stroke: ${p.grid}; stroke-opacity: 0.55; stroke-width: 1.4; }
+${motion}
 </style>
 <rect width="1600" height="900" fill="url(#sky)"/>
 <g>${stars.join('')}</g>
 <circle class="sunglow" cx="800" cy="500" r="330" fill="url(#glow)"/>
 <circle cx="800" cy="460" r="200" fill="url(#sun)" mask="url(#cut)"/>
-<path d="M0 ${HORIZON} L120 540 L230 575 L360 500 L470 560 L560 530 L640 ${HORIZON} Z" fill="#14062a" stroke="#b967ff" stroke-width="2" stroke-linejoin="round"/>
-<path d="M960 ${HORIZON} L1050 520 L1150 565 L1260 490 L1380 555 L1480 515 L1600 560 L1600 ${HORIZON} Z" fill="#14062a" stroke="#2de2e6" stroke-width="2" stroke-linejoin="round"/>
+<path d="M0 ${HORIZON} L120 540 L230 575 L360 500 L470 560 L560 530 L640 ${HORIZON} Z" fill="${p.mountain}" stroke="${p.peaks[0]}" stroke-width="2" stroke-linejoin="round"/>
+<path d="M960 ${HORIZON} L1050 520 L1150 565 L1260 490 L1380 555 L1480 515 L1600 560 L1600 ${HORIZON} Z" fill="${p.mountain}" stroke="${p.peaks[1]}" stroke-width="2" stroke-linejoin="round"/>
 <rect y="${HORIZON}" width="1600" height="${900 - HORIZON}" fill="url(#floor)"/>
 <g class="grid fan">${fan.join('')}</g>
 <g class="grid still">${still.join('')}</g>
-<g class="grid">${rolling.join('')}</g>
-<line x1="0" y1="${HORIZON}" x2="1600" y2="${HORIZON}" stroke="#ff7ad1" stroke-width="2.5"/>
+${isBusy ? `<g class="grid">${rolling.join('')}</g>` : ''}
+<line x1="0" y1="${HORIZON}" x2="1600" y2="${HORIZON}" stroke="${p.horizon}" stroke-width="2.5"/>
+${car}
 </svg>`
 }
 
-const SCENE = buildScene()
-
-// While Claude works, the sun's glow burns brighter and pulses faster.
-const SCENE_BUSY = SCENE
-  .replace('.sunglow { animation: breathe 10s', '.sunglow { animation: breathe 3s')
-  .replace('stop-color="#ff3ea5" stop-opacity="0.55"', 'stop-color="#ff5ab4" stop-opacity="0.85"')
+// Scenes are built once per palette and state.
+const SCENES = new Map<string, string>()
+function sceneFor(p: Palette, isBusy: boolean): string {
+  const key = `${p.id}:${isBusy}`
+  let scene = SCENES.get(key)
+  if (scene === undefined) {
+    scene = buildScene(p, isBusy)
+    SCENES.set(key, scene)
+  }
+  return scene
+}
 
 // Session state, kept across reloads of the mod.
 const startedAt = atom({ plugin: 'synthwave-night', key: 'startedAt' } as const, null)
@@ -658,29 +801,31 @@ function oneLine(text: string, max: number): string {
 }
 
 
-const LOOK: ThemeSetArgs = {
+function lookFor(p: Palette): { look: ThemeSetArgs; problems: readonly string[] } {
+  const { theme, problems } = colorsFor(p)
+  const look: ThemeSetArgs = {
   colors: theme,
-  backdrop: { scene: 'sunset-grid', glass: { blur: 18, tint: '#120a24', opacity: 0.55 } },
+  backdrop: { scene: 'sunset-grid', glass: { blur: 18, tint: p.surfaces[0], opacity: 0.55 } },
   style: {
-    Text: { color: '#f7eeff' },
-    Heading: { color: '#2de2e6', fontWeight: 'bold', letterSpacing: 1 },
+    Text: { color: p.text[0] },
+    Heading: { color: p.second, fontWeight: 'bold', letterSpacing: 1 },
     UserMessage: {
-      backgroundColor: '#2a1242',
-      borderColor: '#ff3ea5',
+      backgroundColor: p.surfaces[3],
+      borderColor: p.accent,
       borderWidth: 1,
       radius: 14,
       padding: 12,
-      shadow: { blur: 14, color: '#ff3ea566' },
+      shadow: { blur: 14, color: `${p.accent}66` },
     },
     AssistantMessage: {
-      backgroundColor: '#140b26',
-      borderColor: '#2de2e6',
+      backgroundColor: p.surfaces[1],
+      borderColor: p.second,
       borderWidth: 1,
       radius: 14,
       padding: 14,
-      shadow: { blur: 14, color: '#2de2e644' },
+      shadow: { blur: 14, color: `${p.second}44` },
     },
-    ToolUse: { color: '#d8c6f2', backgroundColor: '#1a1030', borderColor: '#b967ff66', borderWidth: 1, radius: 8, paddingX: 8 },
+    ToolUse: { color: p.text[1], backgroundColor: p.surfaces[1], borderColor: `${p.third}66`, borderWidth: 1, radius: 8, paddingX: 8 },
   },
   sound: {
     ambience: {
@@ -699,27 +844,73 @@ const LOOK: ThemeSetArgs = {
       error: { layers: [{ wave: 'saw', notes: ['A3'], glide: -5, release: 0.3, gain: 0.2, filter: { type: 'lowpass', hz: 1200 } }] },
     },
   },
+  }
+  return { look, problems }
+}
+
+// Applies a palette: the app's colors, message style, sound and backdrop.
+async function applyPalette($: EngineInterface, p: Palette): Promise<void> {
+  const { look, problems } = lookFor(p)
+  const unpainted = problems.find(line => line.startsWith("Desktop won't paint"))
+  if (unpainted !== undefined) {
+    $.ui.toast(unpainted)
+  }
+  let set
+  try {
+    set = await $.theme.set(look)
+  } catch (error) {
+    // An older build may refuse sound or style: keep the colors and scene.
+    $.ui.log(String(error))
+    set = await $.theme.set({ colors: look.colors, backdrop: look.backdrop })
+  }
+  if (!set.isDrawn) {
+    $.ui.status(set.reason)
+  }
+}
+
+const palette = atom({ plugin: 'synthwave-night', key: 'palette' } as const, 'night')
+const PALETTE_STORE = 'palette'
+
+// The timeline: one record per finished turn.
+const EMPTY_TALLY: TurnTally = { byTag: {}, files: [] }
+const tally = atom({ plugin: 'synthwave-night', key: 'tally' } as const, EMPTY_TALLY, { shape: 'tally-1' })
+const timeline = atom({ plugin: 'synthwave-night', key: 'timeline' } as const, [] as TurnRecord[], { shape: 'timeline-1' })
+const openTurn = atom({ plugin: 'synthwave-night', key: 'openTurn' } as const, null)
+
+function tallyCall(t: TurnTally, label: string, path: string | undefined): TurnTally {
+  const byTag = { ...t.byTag, [label]: (t.byTag[label] ?? 0) + 1 }
+  const files = path === undefined ? t.files : [path, ...t.files.filter(f => f !== path)].slice(0, 20)
+  return { byTag, files }
+}
+
+// A turn's color: that of its most-used tool type; gray when it used none.
+function turnColor(t: TurnRecord): string {
+  let best: Tag | undefined
+  let most = 0
+  for (const tag of TAG_ORDER) {
+    const n = t.byTag[tag.label] ?? 0
+    if (n > most) {
+      most = n
+      best = tag
+    }
+  }
+  return best?.color ?? '#6b5a8c'
+}
+
+// A block's width in cells, by how long the turn took.
+function turnWidth(seconds: number): number {
+  return seconds < 15 ? 1 : seconds < 60 ? 2 : seconds < 300 ? 3 : 4
 }
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
-    const unpainted = problems.find(line => line.startsWith("Desktop won't paint"))
-    if (unpainted !== undefined) {
-      $.ui.toast(unpainted)
-    }
+    const kept = await $.store.get(PALETTE_STORE).catch(() => undefined)
+    const chosen = paletteFor(typeof kept === 'string' ? kept : 'night')
+    await update($, palette, () => chosen.id)
+    await applyPalette($, chosen)
 
-    let set
-    try {
-      set = await $.theme.set(LOOK)
-    } catch (error) {
-      // An older build may refuse sound or style: keep the colors and scene.
-      $.ui.log(String(error))
-      set = await $.theme.set({ colors: LOOK.colors, backdrop: LOOK.backdrop })
-    }
-
-    if (!set.isDrawn) {
-      $.ui.status(set.reason)
-    }
+    // The cost meter is gone: drop a budget an earlier version kept.
+    $.store.delete('budget').catch(() => undefined)
 
     // The session timer: start it once, and tick every 10 seconds so the band and durations redraw.
     const time = await $.clock.now()
@@ -732,7 +923,12 @@ export const register: Register = on => {
 
     await $.command.register({
       name: 'synthwave-stats',
-      description: 'Open the Synthwave session pane: environment, context, usage, connectors and activity',
+      description: 'Open the Synthwave session pane: context, usage, connectors and activity',
+    })
+    await $.command.register({
+      name: 'synthwave-palette',
+      description: 'Switch the Synthwave palette: night, miami, outrun or cyber',
+      argumentHint: '[night|miami|outrun|cyber]',
     })
 
     refreshSnapshot($).catch(error => $.ui.log(`snapshot: ${String(error)}`))
@@ -767,11 +963,29 @@ export const register: Register = on => {
     return { text: opened.isPlaced ? 'Synthwave session pane opened.' : 'Synthwave session pane is ready, but no surface here can show a pane.' }
   })
 
+  on('command.run', { command: 'synthwave-palette' }, async ($, e) => {
+    const wanted = e.args.trim().toLowerCase()
+    const current = await read($, palette)
+    if (wanted === '') {
+      const list = PALETTES.map(p => `${p.id === current ? '●' : '○'} ${p.id.padEnd(7)} ${p.label}`).join('\n')
+      return { text: `Palettes:\n${list}\n\nSwitch with /synthwave-palette <name>.` }
+    }
+    const chosen = PALETTES.find(p => p.id === wanted || p.label.toLowerCase() === wanted)
+    if (chosen === undefined) {
+      return { text: `No palette "${wanted}". Choose ${PALETTES.map(p => p.id).join(', ')}.` }
+    }
+    await update($, palette, () => chosen.id)
+    await $.store.set(PALETTE_STORE, chosen.id)
+    await applyPalette($, chosen)
+    return { text: `Palette set to ${chosen.label}. It stays for new sessions too.` }
+  })
+
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
       await update($, isWorking, () => true)
       const t = await $.clock.now()
       await update($, turnStartedAt, () => t)
+      await update($, tally, () => EMPTY_TALLY)
     }
     return next(e)
   })
@@ -786,6 +1000,9 @@ export const register: Register = on => {
         const seconds = Math.max(0, Math.round((t - began) / 1000))
         await update($, stats, s => ({ ...s, turns: [...s.turns, seconds].slice(-30) }))
         await update($, turnStartedAt, () => null)
+        const done = await read($, tally)
+        await update($, timeline, list => [...list, { n: (list[list.length - 1]?.n ?? 0) + 1, seconds, byTag: done.byTag, files: done.files }].slice(-40))
+        await update($, tally, () => EMPTY_TALLY)
       }
       await refreshSnapshot($).catch(error => $.ui.log(`snapshot: ${String(error)}`))
     }
@@ -798,6 +1015,7 @@ export const register: Register = on => {
     const label = tagFor(e.tool)?.label ?? 'OTHER'
     const path = label === 'EDIT' && 'file_path' in e && typeof e.file_path === 'string' ? e.file_path : undefined
     update($, stats, s => recordCall(s, label, path)).catch(() => undefined)
+    update($, tally, t => tallyCall(t, label, path)).catch(() => undefined)
     return next(e)
   })
 
@@ -867,6 +1085,9 @@ export const register: Register = on => {
     const taskOpen = await read($, openTask)
     const groupOpen = await read($, openConnectors)
     const logoMap = await read($, logos)
+    const pal = paletteFor(await read($, palette))
+    const turnsDone = await read($, timeline)
+    const turnOpen = await read($, openTurn)
     const freshen = async () => {
       const t = await $.clock.now()
       await update($, now, () => t)
@@ -874,7 +1095,7 @@ export const register: Register = on => {
     const servers = (await $.state.get({ plugin: 'engine', key: 'servers' })).value ?? []
 
     const heading = (label: string) => (
-      <Text color="#2de2e6" bold>
+      <Text color={pal.second} bold>
         {label}
       </Text>
     )
@@ -1027,6 +1248,60 @@ export const register: Register = on => {
         </Box>
       )
     }
+
+    // The timeline: a neon block per finished turn; open one for what it did.
+    const opened = turnsDone.find(t => t.n === turnOpen)
+    const timelineView =
+      turnsDone.length === 0 ? (
+        <Text dimColor>No finished turns yet.</Text>
+      ) : (
+        <Box flexDirection="column">
+          <Box flexDirection="row" flexWrap="wrap">
+            {turnsDone.map(t => {
+              const isOpen = t.n === turnOpen
+              const width = turnWidth(t.seconds)
+              return (
+                <Button
+                  key={`turn-${t.n}`}
+                  plain
+                  label={`${isOpen ? 'Close' : 'Open'} turn ${t.n}, ${formatSeconds(t.seconds)}`}
+                  onPress={() => update($, openTurn, current => (current === t.n ? null : t.n))}
+                >
+                  <Text backgroundColor={turnColor(t)} color={pal.surfaces[0]} bold>
+                    {isOpen ? '▼'.padEnd(width) : ' '.repeat(width)}
+                  </Text>
+                  <Text> </Text>
+                </Button>
+              )
+            })}
+          </Box>
+          {opened !== undefined && (
+            <Box flexDirection="column" paddingLeft={1} borderStyle="round" borderColor={turnColor(opened)}>
+              <Text color={turnColor(opened)} bold>
+                {`TURN ${opened.n} · ${formatSeconds(opened.seconds)} · ${Object.values(opened.byTag).reduce((a, b) => a + b, 0)} tool calls`}
+              </Text>
+              {Object.keys(opened.byTag).length === 0 ? (
+                <Text dimColor>No tools: a reply only.</Text>
+              ) : (
+                <Text>
+                  {TAG_ORDER.filter(tag => (opened.byTag[tag.label] ?? 0) > 0).map(tag => (
+                    <Text color={tag.color} bold>
+                      {`${tag.label} ${opened.byTag[tag.label] ?? 0}  `}
+                    </Text>
+                  ))}
+                </Text>
+              )}
+              {opened.files.slice(0, 6).map(f => (
+                <Text wrap="truncate-middle">
+                  <Text color={pal.accent}>◆ </Text>
+                  {baseName(f)}
+                </Text>
+              ))}
+              {opened.files.length > 6 && <Text dimColor>and {opened.files.length - 6} more files</Text>}
+            </Box>
+          )}
+        </Box>
+      )
 
     const sessionView = (
       <Box flexDirection="column" gap={1}>
@@ -1189,25 +1464,32 @@ export const register: Register = on => {
 
     return (
       <Box flexDirection="column" gap={1} padding={isGraphic ? 1 : 0}>
-        <Text color="#ff3ea5" bold>
+        <Text color={pal.accent} bold>
           ▶ SESSION
         </Text>
 
         {sessionView}
 
-        <Text color="#ff3ea5" bold>
+        <Text color={pal.accent} bold>
           ▶ ACTIVITY
         </Text>
 
         <Box flexDirection="column">
-          <Text color="#2de2e6" bold>
+          <Text color={pal.second} bold>
+            TIMELINE · {turnsDone.length}
+          </Text>
+          {timelineView}
+        </Box>
+
+        <Box flexDirection="column">
+          <Text color={pal.second} bold>
             TOOL CALLS · {total}
           </Text>
           {total === 0 ? <Text dimColor>No tool calls yet.</Text> : tagView}
         </Box>
 
         <Box flexDirection="column">
-          <Text color="#2de2e6" bold>
+          <Text color={pal.second} bold>
             FILES EDITED · {s.files.length}
           </Text>
           {s.files.length === 0 ? (
@@ -1225,7 +1507,7 @@ export const register: Register = on => {
         </Box>
 
         <Box flexDirection="column">
-          <Text color="#2de2e6" bold>
+          <Text color={pal.second} bold>
             TURN TIMES · {finished}
           </Text>
           {finished === 0 ? (
@@ -1250,10 +1532,11 @@ export const register: Register = on => {
     }
     const { Svg } = $.ui.resolve(e)
     const busy = await read($, isWorking)
+    const pal = paletteFor(await read($, palette))
     return (
       <Svg
-        source={busy ? SCENE_BUSY : SCENE}
-        alt="A synthwave sunset: a striped sun over neon mountains and a rolling pink grid"
+        source={sceneFor(pal, busy)}
+        alt={busy ? 'A synthwave sunset: a neon car drives over a rolling grid' : 'A synthwave sunset: a neon car parked on the grid below a striped sun'}
         isInteractive
       />
     )
@@ -1269,23 +1552,24 @@ export const register: Register = on => {
     const tick = await read($, now)
     const count = await read($, tools)
     const working = e.props.isWorking
+    const pal = paletteFor(await read($, palette))
     const elapsed = start === null ? '0m' : formatElapsed(tick - start)
     let eq
     if (e.surface === 'desktop' || e.surface === 'mobile') {
       const { Svg } = $.ui.resolve(e)
       eq = <Svg source={working ? EQ_ON : EQ_OFF} alt={working ? 'Equalizer, bouncing' : 'Equalizer, resting'} width={37} height={16} />
     } else {
-      eq = <Text color="#ff3ea5">{working ? '▃▆█▅▇' : '▁▂▃▂▁'}</Text>
+      eq = <Text color={pal.accent}>{working ? '▃▆█▅▇' : '▁▂▃▂▁'}</Text>
     }
 
     return (
       <Box flexDirection="row" alignItems="center" gap={2}>
         {eq}
-        <Text color="#ff3ea5" bold>
+        <Text color={pal.accent} bold>
           SYNTHWAVE
         </Text>
-        <Text color="#2de2e6">⏱ {elapsed}</Text>
-        <Text color="#b967ff">
+        <Text color={pal.second}>⏱ {elapsed}</Text>
+        <Text color={pal.third}>
           ⚡ {count} {count === 1 ? 'tool' : 'tools'}
         </Text>
         {working ? <Text color="#ffb347">● working</Text> : <Text dimColor>○ idle</Text>}

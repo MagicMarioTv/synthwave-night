@@ -3,7 +3,8 @@
 A Claude Code theme mod with neon pink and cyan on deep purple, set against an animated synthwave sunset.
 
 - **Colors:** a dark palette with purple surfaces, a hot pink accent, and cyan, violet, mint and amber for code and status colors.
-- **Backdrop:** a striped sun that slowly pulses, neon-edged mountains, twinkling stars, and a pink grid floor that rolls toward you. While Claude works, the sun glows brighter and pulses faster. With reduced motion turned on, the grid holds still.
+- **Backdrop:** a striped sun that slowly pulses, neon-edged mountains, twinkling stars, and a neon grid floor with a fastback muscle car parked on it, seen from behind with tri-bar taillights. While Claude works, the car cruises: the grid rolls slowly toward you, the car sways and its taillights glow bright. When Claude is idle, the car parks and the grid holds still. With reduced motion turned on, nothing moves.
+- **Palettes:** type `/synthwave-palette` to list them and `/synthwave-palette <name>` to switch: `night` (pink and cyan on purple), `miami` (pink and aqua on navy), `outrun` (red and orange on black) or `cyber` (teal and green on dark blue). A palette changes the app's colors, the message bubbles, the backdrop, the car and the band, and is kept for new sessions.
 - **Messages:** your messages sit in pink-outlined bubbles and Claude's replies in cyan-outlined bubbles, both with a soft neon glow.
 - **Status band:** a row above the prompt with an equalizer that bounces while Claude works, a session timer, a count of tool calls, and a working or idle indicator.
 - **Tool tags:** each tool call gets a neon tag by type: EDIT in pink, SHELL in cyan, READ in violet, WEB in amber, AGENT in mint and MCP in blue. A tag shows `···` while the call runs and turns red with `✕` if it fails.
@@ -14,7 +15,9 @@ A Claude Code theme mod with neon pink and cyan on deep purple, set against an a
     - **Usage:** cost and rate limits.
     - **Connectors:** your MCP servers grouped as connected, connecting, to reconnect, failed and disabled. Click a group to open a popup card with each connector's logo, name and status. Plugin servers that duplicate a connector you already have connected get a group of their own, so they don't look broken.
     - **Memory & tools:** counts of memory files, skills, MCP tools and agents.
-  - **Activity:** neon charts of tool calls by type, the files Claude edited, and how long each turn took.
+  - **Activity:**
+    - **Timeline:** a neon block for each finished turn, colored by the tool type it used most and wider for longer turns. Click a block to see how long the turn took, its tool calls by type and the files it edited.
+    - Neon charts of tool calls by type, the files Claude edited, and how long each turn took.
 - **Connector logos:** the popup fetches each logo once from that company's own website (Google's from Google's icon server) and keeps it for later sessions. No list of your connectors goes to any third-party service. Connectors it can't match get a neon letter tile.
 - **Reconnect:** in the "to reconnect" popup, claude.ai connectors get a link to claude.ai's Connectors settings. Other servers get a Reconnect button that opens `/mcp` in a terminal session. In the desktop app, which has no `/mcp` sign-in, they say to sign in from a terminal.
 - **Sound (optional):** a low synth hum with an occasional soft bell, plus short cues when you send a message, when a reply finishes, and on errors. Click the speaker in the session's title bar to turn it on.

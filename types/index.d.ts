@@ -14,6 +14,20 @@ export type SessionStats = {
   turns: number[]
 }
 
+/** What one finished main-loop turn did, for the timeline. */
+export type TurnRecord = {
+  /** The turn's number in this session, from 1. */
+  n: number
+  seconds: number
+  /** Tool calls by tag label. */
+  byTag: Record<string, number>
+  /** Files edited, most recent first. */
+  files: string[]
+}
+
+/** What the running turn has done so far. */
+export type TurnTally = { byTag: Record<string, number>; files: string[] }
+
 /** One row of the context breakdown. */
 export type ContextRow = { id: string; name: string; tokens: number; isDeferred: boolean }
 
@@ -72,6 +86,14 @@ declare module 'claude-code' {
       openConnectors: string | null
       /** Connector logos by site key: a PNG as base64, or null where none was found. */
       logos: Shaped<Record<string, string | null>>
+      /** The chosen palette's id: night, miami, outrun or cyber. */
+      palette: string
+      /** The running turn's tool calls and edits. */
+      tally: Shaped<TurnTally>
+      /** Finished turns, oldest first, the last 40. */
+      timeline: Shaped<TurnRecord[]>
+      /** The timeline block the pane has opened, by turn number; null when none is. */
+      openTurn: number | null
     }
   }
 }
