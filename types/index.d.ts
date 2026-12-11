@@ -138,6 +138,8 @@ declare module 'claude-code' {
       seasonMode: string
       /** How far the context window is toward auto-compact (or toward full), 0 to 1 in steps of 0.05. */
       horizon: number
+      /** The file Claude is editing, or last edited this session, by path; null before the first edit. */
+      editingFile: string | null
       /** True once the session pane has opened itself in this session, so a reload of the mod does not open it again. */
       isPaneAutoOpened: boolean
     }

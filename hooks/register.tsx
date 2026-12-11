@@ -128,6 +128,8 @@ type SceneExtras = {
   speed: number
   /** How many skyline windows are lit: one for each file edited this session. */
   lit: number
+  /** The file name the billboard shows, or null before the first edit. */
+  editing: string | null
   /** The seasonal sky to draw, or null for none. */
   season: Season | null
   /** How far the sun has sunk toward the horizon, 0 to 1: how full the context window is. */
@@ -250,6 +252,33 @@ function skyline(): Skyline {
   }
   SKYLINE = { buildings: parts.join(''), windows }
   return SKYLINE
+}
+
+function escapeXml(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+}
+
+// The billboard: a neon sign on two posts over the right of the skyline, naming the file
+// Claude is editing. While Claude works it reads NOW EDITING and glows; idle it reads
+// LAST EDIT and dims. Before the first edit it says so.
+function billboard(p: Palette, file: string | null, isBusy: boolean): string {
+  // Just right of the sun: the backdrop is cropped at the sides on narrow windows, and the
+  // session pane covers its right edge, so the sign keeps close to the middle.
+  const x = 1110
+  const y = 352
+  const w = 244
+  const h = 62
+  const name = file === null ? 'NO EDITS YET' : file.length > 21 ? `${file.slice(0, 8)}…${file.slice(-12)}` : file
+  const label = file === null ? 'SYNTHWAVE FM' : isBusy ? 'NOW EDITING' : 'LAST EDIT'
+  const glow = isBusy && file !== null
+  return `<g opacity="${glow ? 1 : 0.72}">
+<rect x="${x + 30}" y="${y + h}" width="5" height="${600 - y - h}" fill="#0a0614"/>
+<rect x="${x + w - 35}" y="${y + h}" width="5" height="${600 - y - h}" fill="#0a0614"/>
+<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="6" fill="#07040e" stroke="${p.accent}" stroke-width="${glow ? 3 : 2}"/>
+${glow ? `<rect x="${x - 6}" y="${y - 6}" width="${w + 12}" height="${h + 12}" rx="10" fill="none" stroke="${p.accent}" stroke-opacity="0.25" stroke-width="6"/>` : ''}
+<text x="${x + w / 2}" y="${y + 20}" text-anchor="middle" font-family="monospace" font-size="11" letter-spacing="3" fill="${p.second}">${label}</text>
+<text x="${x + w / 2}" y="${y + 46}" text-anchor="middle" font-family="monospace" font-weight="700" font-size="17" fill="${glow ? p.accent : p.text[1]}">${escapeXml(name)}</text>
+</g>`
 }
 
 function skylineSvg(p: Palette, lit: number): string {
@@ -457,6 +486,7 @@ ${season.css}
 <path d="M0 ${HORIZON} L120 540 L230 575 L360 500 L470 560 L560 530 L640 ${HORIZON} Z" fill="${p.mountain}" stroke="${p.peaks[0]}" stroke-width="2" stroke-linejoin="round"/>
 <path d="M960 ${HORIZON} L1050 520 L1150 565 L1260 490 L1380 555 L1480 515 L1600 560 L1600 ${HORIZON} Z" fill="${p.mountain}" stroke="${p.peaks[1]}" stroke-width="2" stroke-linejoin="round"/>
 ${skylineSvg(p, extra.lit)}
+${billboard(p, extra.editing, isBusy)}
 <rect y="${HORIZON}" width="1600" height="${900 - HORIZON}" fill="url(#floor)"/>
 <g class="grid fan">${fan.join('')}</g>
 <g class="grid still">${still.join('')}</g>
@@ -478,6 +508,8 @@ const callTimes = atom({ plugin: 'synthwave-night', key: 'callTimes' } as const,
 const litWindows = atom({ plugin: 'synthwave-night', key: 'litWindows' } as const, 0)
 const seasonMode = atom({ plugin: 'synthwave-night', key: 'seasonMode' } as const, 'auto')
 const SEASON_STORE = 'season'
+// The billboard's file: the one Claude is editing, or edited last.
+const editingFile = atom({ plugin: 'synthwave-night', key: 'editingFile' } as const, null)
 // The context horizon: how far the sun has sunk, by how full the context window is.
 const horizon = atom({ plugin: 'synthwave-night', key: 'horizon' } as const, 0)
 const startedAt = atom({ plugin: 'synthwave-night', key: 'startedAt' } as const, null)
@@ -1544,6 +1576,12 @@ export const register: Register = on => {
     update($, stats, s => recordCall(s, label, path))
       .then(() => (path === undefined ? undefined : countLit($)))
       .catch(() => undefined)
+    if (path !== undefined) {
+      // Written only when the file changes, so the backdrop redraws only then.
+      read($, editingFile)
+        .then(current => (current === path ? undefined : update($, editingFile, () => path)))
+        .catch(() => undefined)
+    }
     measureSpeed($, true).catch(() => undefined)
     return next(e)
   })
@@ -2250,10 +2288,11 @@ export const register: Register = on => {
     const mode = await read($, seasonMode)
     const ms = await $.clock.now()
     const sink = await read($, horizon)
+    const editing = await read($, editingFile)
     const season = mode === 'off' ? null : mode === 'auto' ? seasonOn(new Date(ms)) : (SEASONS as string[]).includes(mode) ? (mode as Season) : null
     return (
       <Svg
-        source={sceneFor(pal, busy, { speed: busy ? reading : 0, lit, season, sink, t: ms / 1000 })}
+        source={sceneFor(pal, busy, { speed: busy ? reading : 0, lit, editing: editing === null ? null : baseName(editing), season, sink, t: ms / 1000 })}
         alt={busy ? 'A synthwave sunset: a neon car drives over a rolling grid' : 'A synthwave sunset: a neon car parked on the grid below a striped sun'}
         isInteractive
       />

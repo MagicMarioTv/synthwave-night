@@ -1,6 +1,6 @@
 {
   "name": "synthwave-night",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "description": "A synthwave look: neon on deep purple, a sunset grid with a cruising car, a city skyline, a speedometer and seasonal skies, four palettes, a neon status band with a mood light, tool-call tags and a session pane you can arrange.",
   "types": "./types/index.d.ts"
 }

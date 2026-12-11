@@ -767,3 +767,28 @@ test('past a full plan window the cost line counts extra usage, and keeps it aft
   await open()
   expect(await costLine()).toContain('Included in your plan · earlier extra usage ≈ $0.82 est.')
 })
+
+test('the billboard names the file Claude is editing, then the last one edited', async ($, on) => {
+  on('clock.now', () => ({ value: JUN_11 }))
+  on('tool.call', () => ({ result: {} }))
+  on('turn.start', (_, e) => ({ turnId: (e as { turnId?: string }).turnId ?? 't1' }))
+  on('turn.complete', () => ({ text: 'done' }))
+  on('ui.log', () => ({ value: undefined }))
+  on('process.run', () => ({ value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository', isStdoutTruncated: false, isStderrTruncated: false } }))
+  expect(await sceneSource($)).toContain('>NO EDITS YET<')
+
+  await $.turn.start({ text: 'go', turnId: 't1' } as never)
+  await $.tool.call({ tool: 'Edit', file_path: '/src/a&b <x>.ts', old_string: 'a', new_string: 'b' } as never)
+  let src = await sceneSource($)
+  expect(src).toContain('>NOW EDITING<')
+  expect(src).toContain('>a&amp;b &lt;x&gt;.ts<')
+
+  await $.tool.call({ tool: 'Write', file_path: '/src/components/a-really-long-component-name.tsx', content: '' } as never)
+  src = await sceneSource($)
+  expect(src).toContain('>a-really…ent-name.tsx<')
+
+  await $.turn.complete({ answer: 'done', durationMs: 1000, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  src = await sceneSource($)
+  expect(src).toContain('>LAST EDIT<')
+  expect(src).toContain('>a-really…ent-name.tsx<')
+})
