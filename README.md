@@ -28,7 +28,6 @@ A Claude Code theme mod with neon pink and cyan on deep purple, set against an a
   - **Memory & tools:** counts of memory files, skills, MCP tools and agents.
   - **Tool calls:** a neon chart of tool calls by type.
   - **Files edited:** the files Claude edited, with a caret on the heading that folds the list away.
-  - **Turn times:** how long each turn took.
 - **Arrange the pane:** click **ARRANGE** at the top of the pane, then drag the sections into any order. Or click one and press shift+↑ or shift+↓. Where the drag list can't be drawn (mobile and VS Code), each section gets ↑ and ↓ buttons. **Reset order** puts them back. Your order is kept for new sessions.
 - **Connector logos:** the popup fetches each logo once from that company's own website (Google's from Google's icon server) and keeps it for later sessions. No list of your connectors goes to any third-party service. Connectors it can't match get a neon letter tile.
 - **Reconnect:** in the "to reconnect" popup, claude.ai connectors get a link to claude.ai's Connectors settings. Other servers get a Reconnect button that opens `/mcp` in a terminal session. In the desktop app, which has no `/mcp` sign-in, they say to sign in from a terminal.

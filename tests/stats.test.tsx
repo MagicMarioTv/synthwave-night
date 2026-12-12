@@ -34,7 +34,7 @@ test('the pane counts tool calls by type and lists edited files, on every surfac
     expect((await ui.find({ type: 'Text', text: /TOOL CALLS/ }))?.text).toBe('TOOL CALLS · 4')
     expect((await ui.find({ type: 'Text', text: /FILES EDITED/ }))?.text).toBe('▾ FILES EDITED · 1')
     expect((await ui.find({ type: 'Text', text: /app\.ts/ }))?.text).toBe('◆ app.ts ×2')
-    expect((await ui.find({ type: 'Text', text: /No finished turns/ }))?.text).toBe('No finished turns yet.')
+    expect(await ui.find({ type: 'Text', text: /TURN TIMES|No finished turns/ })).toBeUndefined()
     await ui.unmount()
   }
 })
@@ -469,7 +469,7 @@ test('without a drag region the pane offers arrows to move a section', async ($,
 })
 
 test('a saved order comes back in a new session', async ($, on) => {
-  on('store.get', (_, e) => ({ value: (e as { key?: string }).key === 'sectionOrder' ? ['turns', 'git'] : undefined }))
+  on('store.get', (_, e) => ({ value: (e as { key?: string }).key === 'sectionOrder' ? ['turns', 'files', 'git'] : undefined }))
   on('store.set', () => ({ value: undefined }))
   on('store.delete', () => ({ value: undefined }))
   on('command.register', () => ({ value: { command: 'x' } }))
@@ -483,8 +483,10 @@ test('a saved order comes back in a new session', async ($, on) => {
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   const order = await headings(ui)
-  expect(order[0]).toBe('TURN')
+  // The Turn times section is gone, so its saved place is skipped.
+  expect(order[0]).toBe('FILES')
   expect(order[1]).toBe('GIT')
+  expect(order).not.toContain('TURN')
   await ui.unmount()
 })
 

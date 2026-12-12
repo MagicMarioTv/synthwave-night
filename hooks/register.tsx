@@ -1038,21 +1038,6 @@ function tagChart(byTag: Record<string, number>): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 ${height}" width="280" height="${height}"><style>.l { fill: #d8c6f2; font: 600 11px monospace; letter-spacing: 1px; } .n { fill: #f7eeff; font: 11px monospace; } .bar { filter: drop-shadow(0 0 3px currentColor); }</style>${body}</svg>`
 }
 
-// Vertical bars: one per finished turn, height by seconds taken.
-function turnChart(turns: number[]): string {
-  const max = Math.max(1, ...turns)
-  const barW = 8
-  const gap = 2
-  const width = Math.max(barW, turns.length * (barW + gap))
-  const body = turns
-    .map((s, i) => {
-      const h = Math.max(2, Math.round((s / max) * 56))
-      return `<rect x="${i * (barW + gap)}" y="${60 - h}" width="${barW}" height="${h}" rx="2" fill="url(#tg)"/>`
-    })
-    .join('')
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} 60" width="${width}" height="60"><defs><linearGradient id="tg" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#b967ff"/><stop offset="1" stop-color="#2de2e6"/></linearGradient></defs>${body}</svg>`
-}
-
 function textBar(n: number, max: number, width: number): string {
   const filled = Math.max(1, Math.round((n / Math.max(1, max)) * width))
   return '█'.repeat(filled)
@@ -1617,7 +1602,6 @@ const SECTIONS: { id: string; label: string }[] = [
   { id: 'memory', label: 'Memory & tools' },
   { id: 'tools', label: 'Tool calls' },
   { id: 'files', label: 'Files edited' },
-  { id: 'turns', label: 'Turn times' },
 ]
 const SECTION_LABELS: Record<string, string> = Object.fromEntries(SECTIONS.map(x => [x.id, x.label]))
 const DEFAULT_ORDER = SECTIONS.map(x => x.id)
@@ -2463,17 +2447,12 @@ export const register: Register = on => {
       ),
     }
     const total = Object.values(s.byTag).reduce((a, b) => a + b, 0)
-    const finished = s.turns.length
-    const average = finished === 0 ? 0 : Math.round(s.turns.reduce((a, b) => a + b, 0) / finished)
-    const longest = finished === 0 ? 0 : Math.max(...s.turns)
     const isGraphic = e.surface === 'desktop' || e.surface === 'mobile'
 
     let tagView
-    let turnView
     if (e.surface === 'desktop' || e.surface === 'mobile') {
       const { Svg } = $.ui.resolve(e)
       tagView = <Svg source={tagChart(s.byTag)} alt={`Tool calls by type: ${TAG_ORDER.map(t => `${t.label} ${s.byTag[t.label] ?? 0}`).join(', ')}`} />
-      turnView = <Svg source={turnChart(s.turns)} alt={`Turn times in seconds: ${s.turns.join(', ')}`} />
     } else {
       const max = Math.max(1, ...Object.values(s.byTag))
       tagView = (
@@ -2486,9 +2465,6 @@ export const register: Register = on => {
           ))}
         </Box>
       )
-      const ticks = '▁▂▃▄▅▆▇█'
-      const tmax = Math.max(1, ...s.turns)
-      turnView = <Text color="#2de2e6">{s.turns.map(x => ticks[Math.min(7, Math.floor((x / tmax) * 7))]).join('')}</Text>
     }
 
     // The palette picker: a swatch per palette; the current one is ringed.
@@ -2571,23 +2547,6 @@ export const register: Register = on => {
             ))
           )}
           {!isFilesCollapsed && s.files.length > 12 && <Text dimColor>and {s.files.length - 12} more</Text>}
-        </Box>
-    )
-    sections.turns = (
-        <Box flexDirection="column">
-          <Text color={pal.second} bold>
-            TURN TIMES · {finished}
-          </Text>
-          {finished === 0 ? (
-            <Text dimColor>No finished turns yet.</Text>
-          ) : (
-            <Box flexDirection="column">
-              {turnView}
-              <Text dimColor>
-                avg {formatSeconds(average)} · longest {formatSeconds(longest)} · last {formatSeconds(s.turns[finished - 1] ?? 0)}
-              </Text>
-            </Box>
-          )}
         </Box>
     )
 
